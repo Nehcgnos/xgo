@@ -17,6 +17,24 @@ from pathlib import Path
 from typing import Any
 
 STATE_PATH = Path.home() / ".config" / "xgo" / "state.json"
+CAS_PATH = Path.home() / "Library" / "Developer" / "Xcode" / "DerivedData" / "CompilationCache.noindex"
+
+
+def cas_build_settings(project_root: Path) -> list[str]:
+    """Xcode 27 CAS caching + /^wt prefix mapping + disable index store (matches Shopcider scripts)."""
+    wt = str(project_root.resolve())
+    return [
+        "COMPILATION_CACHE_ENABLE_CACHING=YES",
+        f"COMPILATION_CACHE_CAS_PATH={CAS_PATH}",
+        "SWIFT_ENABLE_PREFIX_MAPPING=YES",
+        "SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES",
+        "CLANG_ENABLE_PREFIX_MAPPING=YES",
+        "CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES",
+        f"SWIFT_OTHER_PREFIX_MAPPINGS={wt}=/^wt",
+        f"CLANG_OTHER_PREFIX_MAPPINGS={wt}=/^wt",
+        "COMPILER_INDEX_STORE_ENABLE=NO",
+        "INDEX_ENABLE_DATA_STORE=NO",
+    ]
 
 # Verified safe iOS Simulator slimming list (iOS 27.0 tested).
 # NOTE: Excluded to prevent CPU loops or bootstatus/installd hangs on iOS 27.0:
@@ -898,7 +916,7 @@ def install_and_launch(
 # ---------- Subcommands ----------
 
 def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
-    _, kind, container, scheme, configuration, device, _, _ = resolve_target(args)
+    root, kind, container, scheme, configuration, device, _, _ = resolve_target(args)
     print_target_card("build" if build_only else "run", container.name, scheme, configuration, device)
 
     t_total = time.monotonic()
@@ -915,6 +933,7 @@ def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
         "-scheme", scheme,
         "-configuration", configuration,
         "-destination", f"id={device['id']}",
+        *cas_build_settings(root),
         "build",
     ]
     if device["kind"] == "physical":
@@ -945,7 +964,7 @@ def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
 
 
 def cmd_test(args: argparse.Namespace) -> None:
-    _, kind, container, scheme, configuration, device, _, _ = resolve_target(
+    root, kind, container, scheme, configuration, device, _, _ = resolve_target(
         args,
         scheme_key="test_scheme",
         device_key="test_device_id",
@@ -967,6 +986,8 @@ def cmd_test(args: argparse.Namespace) -> None:
         "-configuration", configuration,
         "-destination", f"id={device['id']}",
     ]
+    if not args.without_building:
+        cmd.extend(cas_build_settings(root))
     if device["kind"] == "physical":
         cmd.append("-allowProvisioningUpdates")
     if args.test_plan:
