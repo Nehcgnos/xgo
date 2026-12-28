@@ -55,6 +55,14 @@ To upgrade later:
 brew upgrade xgo
 ```
 
+### curl
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nehcgnos/xgo/main/install.sh | bash
+```
+
+Installs to `~/.local/bin/xgo` (override with `XGO_INSTALL_DIR` or pin a tag with `XGO_REF=v0.1.0`).
+
 ### Manual
 
 ```bash

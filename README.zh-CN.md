@@ -55,6 +55,14 @@ brew install nehcgnos/tap/xgo
 brew upgrade xgo
 ```
 
+### curl 一键安装
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nehcgnos/xgo/main/install.sh | bash
+```
+
+默认安装到 `~/.local/bin/xgo`（可通过 `XGO_INSTALL_DIR` 自定义目录，或通过 `XGO_REF=v0.1.0` 指定版本）。
+
 ### 手动安装
 
 ```bash
