@@ -19,14 +19,16 @@ from typing import Any
 STATE_PATH = Path.home() / ".config" / "irun" / "state.json"
 
 # Verified safe iOS Simulator slimming list (iOS 27.0 tested).
-# NOTE: com.apple.sleepd is intentionally EXCLUDED because SpringBoard and
-# mobiletimerd spin in a tight XPC retry loop without it.
+# NOTE: Excluded to prevent CPU loops or bootstatus/installd hangs on iOS 27.0:
+# - com.apple.sleepd (SpringBoard/mobiletimerd tight XPC retry loop)
+# - nanoregistrylaunchd/nanoregistryd/appconduitd/cloudd/bird/sharingd/
+#   rapportd/callservicesd/liveactivitiesd/remindd/amsaccountsd (caused
+#   intermittent bootstatus/installd hangs on iPhone 14 Pro)
 SLIM_DISABLE_LABELS = [
     # Wallpaper / Poster
     "com.apple.PosterBoard",
-    # Widgets / Live Activities
+    # Widgets
     "com.apple.chronod",
-    "com.apple.liveactivitiesd",
     # Siri / Intelligence / Spotlight / Proactive / Ads / Voice
     "com.apple.assistantd",
     "com.apple.assistant_cdmd",
@@ -65,11 +67,10 @@ SLIM_DISABLE_LABELS = [
     "com.apple.familycircled",
     "com.apple.UsageTrackingAgent",
     "com.apple.donotdisturbd",
-    # Mail / Calendar / Reminders / Sync / iCloud extras
+    # Mail / Calendar / Sync
     "com.apple.email.maild",
     "com.apple.icloudmailagent",
     "com.apple.calaccessd",
-    "com.apple.remindd",
     "com.apple.dataaccess.dataaccessd",
     "com.apple.addressbooksyncd",
     "com.apple.eventkitsyncd",
@@ -77,11 +78,7 @@ SLIM_DISABLE_LABELS = [
     "com.apple.syncdefaultsd",
     "com.apple.icloudsubscriptionoptimizerd",
     "com.apple.followupd",
-    "com.apple.cloudd",
-    "com.apple.bird",
-    # Watch companion master switches + companions
-    "com.apple.nanoregistrylaunchd",
-    "com.apple.nanoregistryd",
+    # Watch companion extras (nanoregistrylaunchd/nanoregistryd/appconduitd excluded!)
     "com.apple.wcd",
     "com.apple.nanoprefsyncd.2",
     "com.apple.brook.brookcompaniond",
@@ -93,16 +90,14 @@ SLIM_DISABLE_LABELS = [
     "com.apple.companionmessagesd",
     "com.apple.companionfindlocallyd",
     "com.apple.companiond",
-    "com.apple.appconduitd",
     "com.apple.companionappd",
     "com.apple.bulletindistributord",
     "com.apple.NPKCompanionAgent",
-    # Unused System Apps / Finance / Home / Media / Analytics / Continuity
+    # Unused System Apps / Finance / Home / Media / Analytics
     "com.apple.homed",
     "com.apple.financed",
     "com.apple.passd",
     "com.apple.amsengagementd",
-    "com.apple.amsaccountsd",
     "com.apple.itunescloudd",
     "com.apple.itunesstored",
     "com.apple.gamed",
@@ -126,9 +121,6 @@ SLIM_DISABLE_LABELS = [
     "com.apple.Safari.passwordbreachd",
     "com.apple.routined",
     "com.apple.findmy.findmylocated",
-    "com.apple.sharingd",
-    "com.apple.rapportd",
-    "com.apple.telephonyutilities.callservicesd",
 ]
 
 
