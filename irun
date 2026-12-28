@@ -1131,15 +1131,27 @@ def add_target_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-pretty", action="store_true", help="不经过 xcpretty，直接输出 xcodebuild 日志")
 
 
-SUBCOMMAND_MENU = [
-    ("Run", "run", "Build, install and launch (no LLDB)"),
-    ("Build", "build", "Compile only without installing"),
-    ("Test", "test", "Run xcodebuild test on device"),
-    ("Devices", "devices", "List physical devices and simulators"),
-    ("Open", "open", "Open a DeepLink URL in simulator"),
-    ("Slim", "slim", "Trim simulator background daemons"),
-    ("Free", "free", "Kill lldb-rpc-server and inspect RAM"),
+SUBCOMMAND_MENU: list[tuple[str, list[str], str]] = [
+    ("Run", ["run"], "Build, install and launch (no LLDB)"),
+    ("Build", ["build"], "Compile only without installing"),
+    ("Test", ["test"], "Run xcodebuild test on device"),
+    ("Devices", ["devices"], "List physical devices and simulators"),
+    ("Open", ["open"], "Open a DeepLink URL in simulator"),
+    ("Slim", ["slim"], "Trim simulator background daemons"),
+    ("Free", ["free"], "Kill lldb-rpc-server and inspect RAM"),
 ]
+
+
+def build_subcommand_menu(found: tuple[Path, str, Path, Path | None] | None) -> list[tuple[str, list[str], str]]:
+    menu = list(SUBCOMMAND_MENU)
+    if found:
+        remembered = load_state().get(str(found[0]), {})
+        last_scheme = remembered.get("scheme")
+        last_device_id = remembered.get("device_id")
+        if last_scheme and last_device_id:
+            last_device_name = remembered.get("device_name") or last_device_id[:8]
+            menu.insert(1, ("Run Last", ["run", "-l"], f"{last_scheme} · {last_device_name}"))
+    return menu
 
 
 def pick_subcommand() -> list[str]:
@@ -1147,10 +1159,11 @@ def pick_subcommand() -> list[str]:
     found = find_project_root(Path.cwd(), required=False)
     title = found[2].name if found else "irun · iOS Quick Launcher"
     print_banner(title=title, subtitle=subtitle)
-    items = [(label, desc) for label, _, desc in SUBCOMMAND_MENU]
+    menu = build_subcommand_menu(found)
+    items = [(label, desc) for label, _, desc in menu]
     idx = pick_menu(items)
-    chosen = SUBCOMMAND_MENU[idx][1]
-    if chosen == "open":
+    argv = list(menu[idx][1])
+    if argv[0] == "open":
         try:
             url = input(f"  {green('URL ›')} ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -1158,7 +1171,7 @@ def pick_subcommand() -> list[str]:
         if not url:
             die("未输入 URL")
         return ["open", url]
-    return [chosen]
+    return argv
 
 
 def build_parser() -> argparse.ArgumentParser:
