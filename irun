@@ -595,6 +595,36 @@ def resolve_app_info(
     return Path(target_build_dir) / full_product_name, str(bundle_id)
 
 
+def wait_for_simulator_ready(udid: str, bootstatus_timeout: int = 12, fallback_timeout: int = 20) -> None:
+    """Wait for simulator boot, working around iOS 27 simctl bootstatus -b hangs."""
+    try:
+        res = subprocess.run(
+            ["xcrun", "simctl", "bootstatus", udid, "-b"],
+            timeout=bootstatus_timeout,
+            check=False,
+        )
+        if res.returncode == 0:
+            return
+    except subprocess.TimeoutExpired:
+        pass
+
+    import time
+    deadline = time.monotonic() + fallback_timeout
+    while time.monotonic() < deadline:
+        lc = run_capture(["xcrun", "simctl", "spawn", udid, "launchctl", "list"], check=False)
+        if lc.returncode == 0:
+            running = set()
+            for line in lc.stdout.splitlines()[1:]:
+                parts = line.split("\t")
+                if len(parts) == 3 and parts[0].isdigit():
+                    running.add(parts[2])
+            if "com.apple.SpringBoard" in running and "com.apple.CoreSimulator.bridge" in running:
+                info("bootstatus 未及时返回 Finished，但 SpringBoard 与 CoreSimulator.bridge 已就绪，继续执行。")
+                return
+        time.sleep(1)
+    die(f"等待模拟器 {udid} 就绪超时")
+
+
 def boot_simulator_if_needed(device: dict[str, Any], dry_run: bool) -> None:
     if device["kind"] != "simulator" or device["state"] == "Booted":
         return
@@ -605,7 +635,7 @@ def boot_simulator_if_needed(device: dict[str, Any], dry_run: bool) -> None:
     res = run_capture(["xcrun", "simctl", "boot", device["id"]], check=False)
     if res.returncode != 0 and "current state: Booted" not in res.stderr:
         die(f"启动模拟器失败: {res.stderr.strip()}")
-    subprocess.run(["xcrun", "simctl", "bootstatus", device["id"], "-b"], check=True)
+    wait_for_simulator_ready(device["id"])
 
 
 def install_and_launch(
@@ -781,7 +811,7 @@ def cmd_slim(args: argparse.Namespace) -> None:
     info("重启模拟器使精简生效 ...")
     subprocess.run(["xcrun", "simctl", "shutdown", sim["id"]], check=True)
     subprocess.run(["xcrun", "simctl", "boot", sim["id"]], check=True)
-    subprocess.run(["xcrun", "simctl", "bootstatus", sim["id"], "-b"], check=True)
+    wait_for_simulator_ready(sim["id"])
     print(f"完成：{sim['name']} 已重启并保持精简状态（后续关机再开自动保留）。")
 
 
