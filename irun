@@ -562,7 +562,7 @@ def render_menu_frame(
         out.append("")
     for i, (label, desc) in enumerate(items):
         active = i == selected
-        ptr = green("➤") if active else " "
+        ptr = green("▸") if active else " "
         num = f"{i + 1}. " if numbered else ""
         label_pad = _pad(label, max_label)
         if active:
