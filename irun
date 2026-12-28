@@ -176,13 +176,31 @@ def run_xcodebuild(cmd: list[str], use_pretty: bool, dry_run: bool, label: str) 
     info(label)
     xcpretty = shutil.which("xcpretty") if use_pretty else None
     if xcpretty:
+        from collections import deque
+        tail: deque[str] = deque(maxlen=40)
         p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        p2 = subprocess.Popen([xcpretty], stdin=p1.stdout)
-        assert p1.stdout is not None
+        p2 = subprocess.Popen([xcpretty], stdin=subprocess.PIPE)
+        assert p1.stdout is not None and p2.stdin is not None
+        for line in p1.stdout:
+            tail.append(line)
+            try:
+                p2.stdin.write(line.encode("utf-8", errors="replace"))
+                p2.stdin.flush()
+            except BrokenPipeError:
+                pass
         p1.stdout.close()
+        try:
+            p2.stdin.close()
+        except BrokenPipeError:
+            pass
         rc2 = p2.wait()
         rc1 = p1.wait()
         if rc1 != 0:
+            # xcpretty swallows xcodebuild: error: lines (e.g. exit 70 destination errors).
+            raw = "".join(tail).strip()
+            if raw:
+                print("\n--- xcodebuild 输出末尾 ---", file=sys.stderr)
+                print(raw, file=sys.stderr)
             die(f"xcodebuild 失败 (exit {rc1})", rc1)
         if rc2 != 0:
             die(f"xcpretty 退出异常 (exit {rc2})", rc2)
@@ -277,6 +295,38 @@ def format_runtime(runtime_id: str) -> str:
     if not m:
         return tail
     return f"{m.group(1)} {m.group(2).replace('-', '.')}"
+
+
+def detect_device_families(sibling_proj: Path | None) -> set[str]:
+    """Fast heuristic: read TARGETED_DEVICE_FAMILY from project.pbxproj ('1'=iPhone, '2'=iPad)."""
+    if not sibling_proj:
+        return set()
+    pbx = sibling_proj / "project.pbxproj"
+    if not pbx.is_file():
+        return set()
+    try:
+        text = pbx.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return set()
+    families: set[str] = set()
+    for m in re.finditer(r'TARGETED_DEVICE_FAMILY\s*=\s*"?([0-9,\s]+)"?;', text):
+        for tok in re.split(r"[,\s]+", m.group(1).strip()):
+            if tok in ("1", "2"):
+                families.add(tok)
+    return families
+
+
+def filter_devices_by_family(devices: list[dict[str, Any]], families: set[str]) -> list[dict[str, Any]]:
+    """If project only targets iPhone ('1') or only iPad ('2'), filter incompatible devices."""
+    if families not in ({"1"}, {"2"}):
+        return devices
+    want_ipad = families == {"2"}
+    filtered = []
+    for d in devices:
+        is_ipad = "ipad" in d["name"].lower() or "ipad" in d.get("model", "").lower()
+        if is_ipad == want_ipad:
+            filtered.append(d)
+    return filtered or devices
 
 
 def discover_devices(include_offline: bool = False) -> list[dict[str, Any]]:
@@ -447,25 +497,29 @@ def resolve_target(
 
     # Device
     devices = discover_devices(include_offline=getattr(args, "all_devices", False))
+    families = detect_device_families(sibling_proj)
     if sim_only:
         devices = [d for d in devices if d["kind"] == "simulator"]
+    if not getattr(args, "all_devices", False):
+        devices = filter_devices_by_family(devices, families)
     if not devices:
         die("未发现任何可用模拟器或已连接真机")
     last_device_id = remembered.get(device_key) or remembered.get("device_id")
     ordered_devices = sort_devices(devices, last_device_id)
+    family_hint = "（仅 iPad）" if families == {"2"} else ("（仅 iPhone）" if families == {"1"} else "")
 
     if args.last and not args.device and last_device_id:
         match = next((d for d in ordered_devices if d["id"] == last_device_id), None)
         if match:
             device = match
         else:
-            info("上次使用的设备当前不可用，请重新选择。")
+            info(f"上次使用的设备当前不可用或不兼容{family_hint}，请重新选择。")
             lines = [format_device_line(d, last_device_id) for d in ordered_devices]
-            idx = pick_with_fzf(lines, "设备 > ", f"{container.name} · {scheme} ({configuration})")
+            idx = pick_with_fzf(lines, "设备 > ", f"{container.name} · {scheme} ({configuration}){family_hint}")
             device = ordered_devices[idx]
     else:
         lines = [format_device_line(d, last_device_id) for d in ordered_devices]
-        idx = pick_with_fzf(lines, "设备 > ", f"{container.name} · {scheme} ({configuration}) — 回车选默认")
+        idx = pick_with_fzf(lines, "设备 > ", f"{container.name} · {scheme} ({configuration}){family_hint} — 回车选默认")
         device = ordered_devices[idx]
 
     if not args.dry_run:
