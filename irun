@@ -1,0 +1,860 @@
+#!/usr/bin/env python3
+"""irun - Fast CLI launcher for iOS projects (zero Xcode GUI, zero lldb-rpc-server)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+STATE_PATH = Path.home() / ".config" / "irun" / "state.json"
+
+SUBCOMMANDS = {"run", "build", "test", "devices", "slim", "free", "open"}
+
+# Verified safe iOS Simulator slimming list (iOS 27.0 tested).
+# NOTE: com.apple.sleepd is intentionally EXCLUDED because SpringBoard and
+# mobiletimerd spin in a tight XPC retry loop without it.
+SLIM_DISABLE_LABELS = [
+    # Wallpaper / Poster
+    "com.apple.PosterBoard",
+    # Widgets / Live Activities
+    "com.apple.chronod",
+    "com.apple.liveactivitiesd",
+    # Siri / Intelligence / Spotlight / Proactive / Ads / Voice
+    "com.apple.assistantd",
+    "com.apple.assistant_cdmd",
+    "com.apple.sirittsd",
+    "com.apple.siriactionsd",
+    "com.apple.siriinferenced",
+    "com.apple.siriknowledged",
+    "com.apple.siri.context.service",
+    "com.apple.corespeechd",
+    "com.apple.searchd",
+    "com.apple.suggestd",
+    "com.apple.intelligenceplatformd",
+    "com.apple.intelligenceflowd",
+    "com.apple.intelligencecontextd",
+    "com.apple.generativeexperiencesd",
+    "com.apple.spotlightknowledged",
+    "com.apple.spotlightknowledged.updater",
+    "com.apple.hybridsearchd",
+    "com.apple.knowledgeconstructiond",
+    "com.apple.modelcatalogd",
+    "com.apple.imageplaygroundd",
+    "com.apple.stickersd",
+    "com.apple.ap.promotedcontentd",
+    "com.apple.ap.adprivacyd",
+    "com.apple.voicebankingd",
+    # Health / Fitness (sleepd excluded!)
+    "com.apple.healthd",
+    "com.apple.fitcore",
+    "com.apple.activityawardsd",
+    "com.apple.activitysharingd",
+    "com.apple.fitnesscoachingd",
+    # Screen Time / Family / DND / Usage
+    "com.apple.ScreenTimeAgent",
+    "com.apple.ScreenTimeSettingsAgent",
+    "com.apple.FamilyControlsAgent",
+    "com.apple.familycircled",
+    "com.apple.UsageTrackingAgent",
+    "com.apple.donotdisturbd",
+    # Mail / Calendar / Reminders / Sync / iCloud extras
+    "com.apple.email.maild",
+    "com.apple.icloudmailagent",
+    "com.apple.calaccessd",
+    "com.apple.remindd",
+    "com.apple.dataaccess.dataaccessd",
+    "com.apple.addressbooksyncd",
+    "com.apple.eventkitsyncd",
+    "com.apple.biomesyncd",
+    "com.apple.syncdefaultsd",
+    "com.apple.icloudsubscriptionoptimizerd",
+    "com.apple.followupd",
+    "com.apple.cloudd",
+    "com.apple.bird",
+    # Watch companion master switches + companions
+    "com.apple.nanoregistrylaunchd",
+    "com.apple.nanoregistryd",
+    "com.apple.wcd",
+    "com.apple.nanoprefsyncd.2",
+    "com.apple.brook.brookcompaniond",
+    "com.apple.nanonewscd",
+    "com.apple.nanobackupd",
+    "com.apple.nanosystemsettingsd",
+    "com.apple.nanoappregistryd",
+    "com.apple.nanotimekitcompaniond",
+    "com.apple.companionmessagesd",
+    "com.apple.companionfindlocallyd",
+    "com.apple.companiond",
+    "com.apple.appconduitd",
+    "com.apple.companionappd",
+    "com.apple.bulletindistributord",
+    "com.apple.NPKCompanionAgent",
+    # Unused System Apps / Finance / Home / Media / Analytics / Continuity
+    "com.apple.homed",
+    "com.apple.financed",
+    "com.apple.passd",
+    "com.apple.amsengagementd",
+    "com.apple.amsaccountsd",
+    "com.apple.itunescloudd",
+    "com.apple.itunesstored",
+    "com.apple.gamed",
+    "com.apple.gamesaved",
+    "com.apple.weatherd",
+    "com.apple.photoanalysisd",
+    "com.apple.mediaanalysisd",
+    "com.apple.medialibraryd",
+    "com.apple.mediaremoted",
+    "com.apple.avatarsd",
+    "com.apple.coreidvd",
+    "com.apple.MapKit.SnapshotService",
+    "com.apple.nanomapscd",
+    "com.apple.navd",
+    "com.apple.geoanalyticsd",
+    "com.apple.feedbackd",
+    "com.apple.diagnosticextensionsd",
+    "com.apple.jetpackassetd",
+    "com.apple.replicatord",
+    "com.apple.SafariBookmarksSyncAgent",
+    "com.apple.Safari.passwordbreachd",
+    "com.apple.routined",
+    "com.apple.findmy.findmylocated",
+    "com.apple.sharingd",
+    "com.apple.rapportd",
+    "com.apple.telephonyutilities.callservicesd",
+]
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def info(msg: str) -> None:
+    print(f"→ {msg}", file=sys.stderr)
+
+
+def load_state() -> dict[str, Any]:
+    if not STATE_PATH.exists():
+        return {}
+    try:
+        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def save_state(state: dict[str, Any]) -> None:
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=STATE_PATH.parent, prefix="state.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp_name, STATE_PATH)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def run_capture(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, capture_output=True, text=True, check=check)
+
+
+def run_xcodebuild(cmd: list[str], use_pretty: bool, dry_run: bool, label: str) -> None:
+    if dry_run:
+        print("[dry-run]", " ".join(shlex.quote(c) for c in cmd))
+        return
+    info(label)
+    xcpretty = shutil.which("xcpretty") if use_pretty else None
+    if xcpretty:
+        p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        p2 = subprocess.Popen([xcpretty], stdin=p1.stdout)
+        assert p1.stdout is not None
+        p1.stdout.close()
+        rc2 = p2.wait()
+        rc1 = p1.wait()
+        if rc1 != 0:
+            die(f"xcodebuild 失败 (exit {rc1})", rc1)
+        if rc2 != 0:
+            die(f"xcpretty 退出异常 (exit {rc2})", rc2)
+    else:
+        rc = subprocess.call(cmd)
+        if rc != 0:
+            die(f"xcodebuild 失败 (exit {rc})", rc)
+
+
+def find_project_root(start: Path) -> tuple[Path, str, Path, Path | None]:
+    """Return (root_dir, kind['workspace'|'project'], container_path, sibling_xcodeproj)."""
+    cur = start.resolve()
+    while True:
+        workspaces = sorted(
+            p for p in cur.glob("*.xcworkspace")
+            if p.is_dir() and p.name != "project.xcworkspace"
+        )
+        projects = sorted(
+            p for p in cur.glob("*.xcodeproj")
+            if p.is_dir() and p.name != "Pods.xcodeproj"
+        )
+        if workspaces or projects:
+            sibling_proj = projects[0] if projects else None
+            if workspaces:
+                preferred = next(
+                    (w for w in workspaces if w.stem == cur.name),
+                    next(
+                        (w for w in workspaces if sibling_proj and w.stem == sibling_proj.stem),
+                        workspaces[0],
+                    ),
+                )
+                matching_proj = next(
+                    (p for p in projects if p.stem == preferred.stem),
+                    sibling_proj,
+                )
+                return cur, "workspace", preferred, matching_proj
+            return cur, "project", projects[0], projects[0]
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    die(f"未在 {start} 及其上级目录找到 .xcworkspace 或 .xcodeproj")
+    raise AssertionError("unreachable")
+
+
+def xcodebuild_base_args(kind: str, container: Path) -> list[str]:
+    return ["-workspace" if kind == "workspace" else "-project", str(container)]
+
+
+def read_schemes_from_disk(container: Path, sibling_proj: Path | None) -> list[str]:
+    """Fast path: read .xcscheme files directly without spawning xcodebuild."""
+    roots = [container]
+    if sibling_proj and sibling_proj != container:
+        roots.append(sibling_proj)
+    found: list[str] = []
+    for root in roots:
+        shared = root / "xcshareddata" / "xcschemes"
+        if shared.is_dir():
+            for p in sorted(shared.glob("*.xcscheme")):
+                found.append(p.stem)
+        userdata = root / "xcuserdata"
+        if userdata.is_dir():
+            for p in sorted(userdata.glob("*.xcuserdatad/xcschemes/*.xcscheme")):
+                found.append(p.stem)
+    return list(dict.fromkeys(found))
+
+
+def list_schemes(kind: str, container: Path, sibling_proj: Path | None, include_all: bool) -> list[str]:
+    if not include_all:
+        fast = read_schemes_from_disk(container, sibling_proj)
+        if fast:
+            return fast
+
+    target_kind, target_path = kind, container
+    if not include_all and sibling_proj is not None and kind == "workspace":
+        target_kind, target_path = "project", sibling_proj
+
+    res = run_capture(["xcodebuild", "-list", "-json", *xcodebuild_base_args(target_kind, target_path)], check=False)
+    if res.returncode != 0:
+        res = run_capture(["xcodebuild", "-list", "-json", *xcodebuild_base_args(kind, container)], check=False)
+    if res.returncode != 0:
+        die(f"读取 scheme 失败:\n{res.stderr.strip() or res.stdout.strip()}")
+
+    data = json.loads(res.stdout)
+    section = data.get("workspace") or data.get("project") or {}
+    schemes = section.get("schemes") or []
+    return list(dict.fromkeys(schemes))
+
+
+def format_runtime(runtime_id: str) -> str:
+    tail = runtime_id.rsplit(".", 1)[-1]
+    m = re.match(r"^([A-Za-z]+)-(\d+(?:-\d+)*)$", tail)
+    if not m:
+        return tail
+    return f"{m.group(1)} {m.group(2).replace('-', '.')}"
+
+
+def discover_devices(include_offline: bool = False) -> list[dict[str, Any]]:
+    devices: list[dict[str, Any]] = []
+
+    tf_path: str | None = None
+    try:
+        fd, tf_path = tempfile.mkstemp(prefix="irun-devicectl-", suffix=".json")
+        os.close(fd)
+        res = run_capture(
+            ["xcrun", "devicectl", "list", "devices", "--json-output", tf_path],
+            check=False,
+        )
+        if res.returncode == 0 and os.path.exists(tf_path):
+            raw = json.loads(Path(tf_path).read_text(encoding="utf-8"))
+            for d in raw.get("result", {}).get("devices", []):
+                hw = d.get("hardwareProperties", {}) or {}
+                if hw.get("reality") != "physical":
+                    continue
+                platform = hw.get("platform", "")
+                if platform and platform not in ("iOS", "iPadOS"):
+                    continue
+                cp = d.get("connectionProperties", {}) or {}
+                dp = d.get("deviceProperties", {}) or {}
+                tunnel = (cp.get("tunnelState") or "").lower()
+                pairing = (cp.get("pairingState") or "").lower()
+                connected = tunnel in ("connected", "available")
+                if not connected and not include_offline:
+                    continue
+                udid = hw.get("udid") or d.get("identifier")
+                core_id = d.get("identifier") or udid
+                devices.append({
+                    "id": udid,
+                    "devicectl_id": core_id,
+                    "name": dp.get("name") or hw.get("marketingName") or udid,
+                    "kind": "physical",
+                    "os": f"iOS {dp.get('osVersionNumber')}" if dp.get("osVersionNumber") else "iOS",
+                    "state": "connected" if connected else (tunnel or pairing or "offline"),
+                    "connected": connected,
+                    "model": hw.get("productType") or "",
+                })
+    except (OSError, json.JSONDecodeError):
+        pass
+    finally:
+        if tf_path and os.path.exists(tf_path):
+            os.unlink(tf_path)
+
+    sim_res = run_capture(["xcrun", "simctl", "list", "devices", "available", "--json"], check=False)
+    if sim_res.returncode == 0:
+        sim_data = json.loads(sim_res.stdout).get("devices", {})
+        for runtime_id, dev_list in sim_data.items():
+            if "iOS" not in runtime_id:
+                continue
+            rt_label = format_runtime(runtime_id)
+            for d in dev_list:
+                if not d.get("isAvailable", True):
+                    continue
+                state = d.get("state", "Shutdown")
+                devices.append({
+                    "id": d["udid"],
+                    "devicectl_id": d["udid"],
+                    "name": d["name"],
+                    "kind": "simulator",
+                    "os": rt_label,
+                    "state": state,
+                    "connected": state == "Booted",
+                    "model": d.get("deviceTypeIdentifier", "").rsplit(".", 1)[-1],
+                })
+
+    return devices
+
+
+def sort_devices(devices: list[dict[str, Any]], last_device_id: str | None) -> list[dict[str, Any]]:
+    def key(d: dict[str, Any]) -> tuple[int, int, str, str]:
+        is_last = 0 if (last_device_id and d["id"] == last_device_id) else 1
+        if d["kind"] == "physical" and d["connected"]:
+            rank = 0
+        elif d["kind"] == "simulator" and d["state"] == "Booted":
+            rank = 1
+        elif d["kind"] == "simulator":
+            rank = 2
+        else:
+            rank = 3
+        return (is_last, rank, d["os"], d["name"].lower())
+
+    return sorted(devices, key=key)
+
+
+def format_device_line(d: dict[str, Any], last_device_id: str | None) -> str:
+    mark = "★" if (last_device_id and d["id"] == last_device_id) else " "
+    if d["kind"] == "physical":
+        badge = "真机·已连接" if d["connected"] else f"真机·{d['state']}"
+    else:
+        badge = "模拟·已启动" if d["state"] == "Booted" else "模拟·关机"
+    return f"{mark} {d['name']}  [{badge} · {d['os']}]  {d['id']}"
+
+
+def pick_with_fzf(lines: list[str], prompt: str, header: str = "") -> int:
+    if not lines:
+        die("没有可选项")
+    if shutil.which("fzf"):
+        cmd = [
+            "fzf",
+            "--prompt", prompt,
+            "--layout=reverse",
+            "--height=45%",
+            "--border",
+            "--no-sort",
+            "--cycle",
+            "--bind", "ctrl-c:abort",
+            "--with-nth=2..",
+            "--delimiter=\t",
+        ]
+        if header:
+            cmd.extend(["--header", header])
+        numbered = [f"{i}\t{line}" for i, line in enumerate(lines)]
+        proc = subprocess.run(cmd, input="\n".join(numbered), text=True, capture_output=True)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            sys.exit(130)
+        return int(proc.stdout.strip().split("\t", 1)[0])
+
+    if header:
+        print(header, file=sys.stderr)
+    for i, line in enumerate(lines, 1):
+        print(f"  {i}) {line}", file=sys.stderr)
+    while True:
+        try:
+            ans = input(f"{prompt}[默认 1] ").strip()
+        except (EOFError, KeyboardInterrupt):
+            sys.exit(130)
+        if ans == "":
+            return 0
+        if ans.isdigit() and 1 <= int(ans) <= len(lines):
+            return int(ans) - 1
+        print(f"请输入 1~{len(lines)}", file=sys.stderr)
+
+
+def resolve_target(
+    args: argparse.Namespace,
+    scheme_key: str = "scheme",
+    device_key: str = "device_id",
+    sim_only: bool = False,
+) -> tuple[Path, str, Path, str, str, dict[str, Any], dict[str, Any], dict[str, Any]]:
+    root, kind, container, sibling_proj = find_project_root(Path.cwd())
+    state = load_state()
+    proj_key = str(root)
+    remembered = dict(state.get(proj_key, {}))
+
+    # Scheme
+    last_scheme = remembered.get(scheme_key) or remembered.get("scheme")
+    if args.scheme and args.scheme != "__PICK__":
+        scheme = args.scheme
+    elif args.last and args.scheme != "__PICK__" and last_scheme:
+        scheme = last_scheme
+    else:
+        schemes = list_schemes(kind, container, sibling_proj, include_all=args.all_schemes)
+        if not schemes:
+            die("未在项目中找到任何 scheme")
+        if len(schemes) == 1:
+            scheme = schemes[0]
+        else:
+            ordered_schemes = sorted(schemes, key=lambda s: (0 if s == last_scheme else 1, s.lower()))
+            lines = [f"{'★' if s == last_scheme else ' '} {s}" for s in ordered_schemes]
+            idx = pick_with_fzf(lines, "Scheme > ", f"项目: {container.name}（回车选默认）")
+            scheme = ordered_schemes[idx]
+
+    configuration = args.configuration or remembered.get("configuration") or "Debug"
+
+    # Device
+    devices = discover_devices(include_offline=getattr(args, "all_devices", False))
+    if sim_only:
+        devices = [d for d in devices if d["kind"] == "simulator"]
+    if not devices:
+        die("未发现任何可用模拟器或已连接真机")
+    last_device_id = remembered.get(device_key) or remembered.get("device_id")
+    ordered_devices = sort_devices(devices, last_device_id)
+
+    if args.last and not args.device and last_device_id:
+        match = next((d for d in ordered_devices if d["id"] == last_device_id), None)
+        if match:
+            device = match
+        else:
+            info("上次使用的设备当前不可用，请重新选择。")
+            lines = [format_device_line(d, last_device_id) for d in ordered_devices]
+            idx = pick_with_fzf(lines, "设备 > ", f"{container.name} · {scheme} ({configuration})")
+            device = ordered_devices[idx]
+    else:
+        lines = [format_device_line(d, last_device_id) for d in ordered_devices]
+        idx = pick_with_fzf(lines, "设备 > ", f"{container.name} · {scheme} ({configuration}) — 回车选默认")
+        device = ordered_devices[idx]
+
+    if not args.dry_run:
+        remembered[scheme_key] = scheme
+        remembered["configuration"] = configuration
+        remembered[device_key] = device["id"]
+        remembered["device_name"] = device["name"]
+        remembered["device_kind"] = device["kind"]
+        if scheme_key != "scheme" and "scheme" not in remembered:
+            remembered["scheme"] = scheme
+        if device_key != "device_id" and "device_id" not in remembered:
+            remembered["device_id"] = device["id"]
+        state[proj_key] = remembered
+        save_state(state)
+
+    return root, kind, container, scheme, configuration, device, state, remembered
+
+
+def resolve_app_info(
+    kind: str,
+    container: Path,
+    scheme: str,
+    configuration: str,
+    destination_id: str,
+) -> tuple[Path, str]:
+    cmd = [
+        "xcodebuild",
+        *xcodebuild_base_args(kind, container),
+        "-scheme", scheme,
+        "-configuration", configuration,
+        "-destination", f"id={destination_id}",
+        "-showBuildSettings",
+        "-json",
+    ]
+    res = run_capture(cmd, check=False)
+    if res.returncode != 0:
+        die(f"读取 Build Settings 失败:\n{res.stderr.strip() or res.stdout.strip()}")
+
+    entries = json.loads(res.stdout)
+    chosen = None
+    for e in entries:
+        bs = e.get("buildSettings", {})
+        if bs.get("PRODUCT_TYPE") == "com.apple.product-type.application" and bs.get("FULL_PRODUCT_NAME"):
+            chosen = bs
+            break
+    if chosen is None:
+        for e in entries:
+            bs = e.get("buildSettings", {})
+            if str(bs.get("FULL_PRODUCT_NAME", "")).endswith(".app") and bs.get("PRODUCT_BUNDLE_IDENTIFIER"):
+                chosen = bs
+                break
+    if chosen is None:
+        die(f"未能从 scheme '{scheme}' 的 Build Settings 中找到 .app 产物")
+
+    target_build_dir = chosen.get("TARGET_BUILD_DIR") or chosen.get("BUILT_PRODUCTS_DIR")
+    full_product_name = chosen.get("FULL_PRODUCT_NAME")
+    bundle_id = chosen.get("PRODUCT_BUNDLE_IDENTIFIER")
+    if not (target_build_dir and full_product_name and bundle_id):
+        die("Build Settings 缺少 TARGET_BUILD_DIR / FULL_PRODUCT_NAME / PRODUCT_BUNDLE_IDENTIFIER")
+    return Path(target_build_dir) / full_product_name, str(bundle_id)
+
+
+def boot_simulator_if_needed(device: dict[str, Any], dry_run: bool) -> None:
+    if device["kind"] != "simulator" or device["state"] == "Booted":
+        return
+    if dry_run:
+        print(f"[dry-run] xcrun simctl boot {device['id']} && xcrun simctl bootstatus {device['id']} -b")
+        return
+    info(f"启动模拟器 {device['name']} ...")
+    res = run_capture(["xcrun", "simctl", "boot", device["id"]], check=False)
+    if res.returncode != 0 and "current state: Booted" not in res.stderr:
+        die(f"启动模拟器失败: {res.stderr.strip()}")
+    subprocess.run(["xcrun", "simctl", "bootstatus", device["id"], "-b"], check=True)
+
+
+def install_and_launch(
+    device: dict[str, Any],
+    app_path: Path,
+    bundle_id: str,
+    open_sim: bool,
+    dry_run: bool,
+) -> None:
+    if device["kind"] == "simulator":
+        cmds = [
+            ["xcrun", "simctl", "install", device["id"], str(app_path)],
+            ["xcrun", "simctl", "launch", device["id"], bundle_id],
+        ]
+        if open_sim:
+            cmds.insert(0, ["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", device["id"]])
+        if dry_run:
+            for c in cmds:
+                print("[dry-run]", " ".join(shlex.quote(x) for x in c))
+            return
+        info(f"安装并启动 {bundle_id} → {device['name']}（无 LLDB）")
+        if open_sim:
+            subprocess.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", device["id"]], check=False)
+        subprocess.run(["xcrun", "simctl", "install", device["id"], str(app_path)], check=True)
+        subprocess.run(["xcrun", "simctl", "launch", device["id"], bundle_id], check=True)
+    else:
+        cmds = [
+            ["xcrun", "devicectl", "device", "install", "app", "--device", device["devicectl_id"], str(app_path)],
+            ["xcrun", "devicectl", "device", "process", "launch", "--device", device["devicectl_id"], "--terminate-existing", bundle_id],
+        ]
+        if dry_run:
+            for c in cmds:
+                print("[dry-run]", " ".join(shlex.quote(x) for x in c))
+            return
+        info(f"安装并启动 {bundle_id} → 真机 {device['name']}（无 LLDB）")
+        subprocess.run(cmds[0], check=True)
+        subprocess.run(cmds[1], check=True)
+
+
+# ---------- Subcommands ----------
+
+def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
+    _, kind, container, scheme, configuration, device, _, _ = resolve_target(args)
+    info(f"目标：{container.name} · {scheme} ({configuration}) → {device['name']} [{device['kind']}]")
+
+    if not build_only:
+        boot_simulator_if_needed(device, dry_run=args.dry_run)
+
+    cmd = [
+        "xcodebuild",
+        *xcodebuild_base_args(kind, container),
+        "-scheme", scheme,
+        "-configuration", configuration,
+        "-destination", f"id={device['id']}",
+        "build",
+    ]
+    if device["kind"] == "physical":
+        cmd.append("-allowProvisioningUpdates")
+
+    run_xcodebuild(cmd, use_pretty=not args.no_pretty, dry_run=args.dry_run, label=f"编译 {scheme} ({configuration}) → {device['name']} ...")
+
+    if build_only:
+        if not args.dry_run:
+            print("编译完成。")
+        return
+
+    if args.dry_run:
+        print(f"[dry-run] (resolve .app & bundle id via xcodebuild -showBuildSettings -json)")
+        print(f"[dry-run] install & launch on {device['name']} ({device['id']})")
+        return
+
+    app_path, bundle_id = resolve_app_info(kind, container, scheme, configuration, device["id"])
+    if not app_path.exists():
+        die(f"未找到编译产物: {app_path}")
+    install_and_launch(device, app_path, bundle_id, open_sim=not args.no_open_sim, dry_run=False)
+
+
+def cmd_test(args: argparse.Namespace) -> None:
+    _, kind, container, scheme, configuration, device, _, _ = resolve_target(
+        args,
+        scheme_key="test_scheme",
+        device_key="test_device_id",
+    )
+    info(f"测试：{container.name} · {scheme} ({configuration}) → {device['name']} [{device['kind']}]")
+
+    boot_simulator_if_needed(device, dry_run=args.dry_run)
+
+    action = "test-without-building" if args.without_building else "test"
+    cmd = [
+        "xcodebuild",
+        *xcodebuild_base_args(kind, container),
+        "-scheme", scheme,
+        "-configuration", configuration,
+        "-destination", f"id={device['id']}",
+    ]
+    if device["kind"] == "physical":
+        cmd.append("-allowProvisioningUpdates")
+    if args.test_plan:
+        cmd.extend(["-testPlan", args.test_plan])
+    for target in args.only or []:
+        cmd.append(f"-only-testing:{target}")
+    for target in args.skip or []:
+        cmd.append(f"-skip-testing:{target}")
+    if args.result_bundle:
+        cmd.extend(["-resultBundlePath", args.result_bundle])
+    cmd.append(action)
+
+    run_xcodebuild(cmd, use_pretty=not args.no_pretty, dry_run=args.dry_run, label=f"执行测试 {scheme} ({configuration}) → {device['name']} ...")
+
+
+def cmd_devices(args: argparse.Namespace) -> None:
+    devs = sort_devices(discover_devices(include_offline=args.all_devices), None)
+    if not devs:
+        print("未发现可用设备。")
+        return
+    for d in devs:
+        print(format_device_line(d, None))
+
+
+def cmd_open(args: argparse.Namespace) -> None:
+    sims = [d for d in discover_devices(include_offline=False) if d["kind"] == "simulator"]
+    if not sims:
+        die("未发现可用模拟器")
+    last_id = None
+    try:
+        root, _, _, _ = find_project_root(Path.cwd())
+        last_id = load_state().get(str(root), {}).get("device_id")
+    except SystemExit:
+        pass
+    ordered = sort_devices(sims, last_id)
+    if args.last and last_id:
+        sim = next((s for s in ordered if s["id"] == last_id), None) or ordered[0]
+    else:
+        lines = [format_device_line(s, last_id) for s in ordered]
+        idx = pick_with_fzf(lines, "模拟器 > ", f"打开链接: {args.url}")
+        sim = ordered[idx]
+    boot_simulator_if_needed(sim, dry_run=False)
+    subprocess.run(["xcrun", "simctl", "openurl", sim["id"], args.url], check=True)
+    print(f"已在 {sim['name']} 打开 {args.url}")
+
+
+def cmd_slim(args: argparse.Namespace) -> None:
+    sims = [d for d in discover_devices(include_offline=False) if d["kind"] == "simulator"]
+    if not sims:
+        die("未找到可用模拟器")
+    if args.udid:
+        sim = next((s for s in sims if s["id"] == args.udid), None)
+        if not sim:
+            die(f"未找到模拟器 UDID: {args.udid}")
+    else:
+        ordered = sort_devices(sims, None)
+        lines = [format_device_line(s, None) for s in ordered]
+        idx = pick_with_fzf(lines, "选择要精简的模拟器 > ", "禁用壁纸/小组件/Siri/AI/Watch 等后台（保留 sleepd 防死循环）")
+        sim = ordered[idx]
+
+    boot_simulator_if_needed(sim, dry_run=False)
+    lc = run_capture(["xcrun", "simctl", "spawn", sim["id"], "launchctl", "list"], check=False)
+    present = {
+        line.split("\t")[2]
+        for line in lc.stdout.splitlines()[1:]
+        if len(line.split("\t")) == 3
+    }
+    disabled, failed = 0, []
+    for lbl in SLIM_DISABLE_LABELS:
+        if present and lbl not in present:
+            continue
+        r = run_capture(["xcrun", "simctl", "spawn", sim["id"], "launchctl", "disable", f"system/{lbl}"], check=False)
+        if r.returncode == 0:
+            disabled += 1
+        else:
+            failed.append(lbl)
+    info(f"已在 {sim['name']} ({sim['id']}) 上禁用 {disabled} 个后台服务（失败 {len(failed)} 个）")
+    info("重启模拟器使精简生效 ...")
+    subprocess.run(["xcrun", "simctl", "shutdown", sim["id"]], check=True)
+    subprocess.run(["xcrun", "simctl", "boot", sim["id"]], check=True)
+    subprocess.run(["xcrun", "simctl", "bootstatus", sim["id"], "-b"], check=True)
+    print(f"完成：{sim['name']} 已重启并保持精简状态（后续关机再开自动保留）。")
+
+
+def cmd_free(_args: argparse.Namespace) -> None:
+    res = run_capture(["pgrep", "-fl", "lldb-rpc-server"], check=False)
+    if res.stdout.strip():
+        subprocess.run(["killall", "lldb-rpc-server"], check=False)
+        print("已清理 lldb-rpc-server 残留。")
+    else:
+        print("当前没有运行中的 lldb-rpc-server。")
+
+    ps_out = run_capture(["ps", "-axo", "pid,ppid,args"]).stdout
+    procs: dict[int, tuple[int, str]] = {}
+    children: dict[int, list[int]] = {}
+    roots: list[tuple[str, int]] = []
+    for line in ps_out.splitlines()[1:]:
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        pid, ppid, args_str = int(parts[0]), int(parts[1]), parts[2]
+        procs[pid] = (ppid, args_str)
+        children.setdefault(ppid, []).append(pid)
+        if args_str.startswith("launchd_sim "):
+            m = re.search(r"Devices/([0-9A-F-]{36})/", args_str)
+            roots.append((m.group(1) if m else str(pid), pid))
+
+    if not roots:
+        print("当前没有启动中的模拟器。")
+        return
+
+    sim_names = {d["id"]: d["name"] for d in discover_devices() if d["kind"] == "simulator"}
+    top_out = run_capture(["top", "-l", "1", "-stats", "pid,mem"]).stdout
+
+    def parse_mb(s: str) -> float:
+        s = s.strip().rstrip("+-")
+        if s.endswith("G"): return float(s[:-1]) * 1024
+        if s.endswith("M"): return float(s[:-1])
+        if s.endswith("K"): return float(s[:-1]) / 1024
+        if s.endswith("B"): return float(s[:-1]) / (1024 * 1024)
+        return 0.0
+
+    mem_map: dict[int, float] = {}
+    started = False
+    for line in top_out.splitlines():
+        if line.strip().startswith("PID"):
+            started = True
+            continue
+        if not started:
+            continue
+        p = line.split()
+        if len(p) >= 2 and p[0].isdigit():
+            mem_map[int(p[0])] = parse_mb(p[1])
+
+    print("运行中的模拟器内存：")
+    for udid, root in roots:
+        stack, seen = [root], set()
+        while stack:
+            cur = stack.pop()
+            if cur in seen or cur not in procs:
+                continue
+            seen.add(cur)
+            stack.extend(children.get(cur, []))
+        total_mb = sum(mem_map.get(p, 0.0) for p in seen)
+        print(f"  - {sim_names.get(udid, udid)}: {len(seen)} 进程, {total_mb:.1f} MB")
+
+
+# ---------- Argument Parsing ----------
+
+def add_target_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument("-l", "--last", action="store_true", help="跳过弹窗，直接用上次记录的 scheme 和设备")
+    p.add_argument("-d", "--device", action="store_true", help="强制重新选择设备（可与 -l 组合）")
+    p.add_argument("-s", "--scheme", nargs="?", const="__PICK__", help="指定或重新选择 scheme")
+    p.add_argument("-c", "--configuration", help="构建配置（默认沿用上次或 Debug）")
+    p.add_argument("--all-schemes", action="store_true", help="包含 CocoaPods 等全部 scheme（调用 xcodebuild -list）")
+    p.add_argument("--all-devices", action="store_true", help="包含未连接的已配对真机")
+    p.add_argument("--dry-run", action="store_true", help="只打印命令，不实际执行")
+    p.add_argument("--no-pretty", action="store_true", help="不经过 xcpretty，直接输出 xcodebuild 日志")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="irun",
+        description="iOS 快捷启动 CLI：不带子命令默认等于 `irun run`。跳过 Xcode GUI 与 LLDB，自动记住上次选择。",
+    )
+    sub = p.add_subparsers(dest="command")
+
+    p_run = sub.add_parser("run", help="编译、安装并启动 App（默认子命令）")
+    add_target_flags(p_run)
+    p_run.add_argument("--no-open-sim", action="store_true", help="模拟器启动时不自动置顶 Simulator.app")
+    p_run.set_defaults(func=lambda a: cmd_run_or_build(a, build_only=False))
+
+    p_build = sub.add_parser("build", help="仅编译，不安装启动")
+    add_target_flags(p_build)
+    p_build.set_defaults(func=lambda a: cmd_run_or_build(a, build_only=True))
+
+    p_test = sub.add_parser("test", help="在选定的模拟器/真机上运行 xcodebuild test")
+    add_target_flags(p_test)
+    p_test.add_argument("--only", action="append", metavar="ID", help="仅运行指定测试（-only-testing:ID，可重复）")
+    p_test.add_argument("--skip", action="append", metavar="ID", help="跳过指定测试（-skip-testing:ID，可重复）")
+    p_test.add_argument("--test-plan", metavar="NAME", help="指定 Test Plan")
+    p_test.add_argument("--without-building", action="store_true", help="使用 test-without-building")
+    p_test.add_argument("--result-bundle", metavar="PATH", help="输出 .xcresult 路径")
+    p_test.set_defaults(func=cmd_test)
+
+    p_devices = sub.add_parser("devices", help="列出当前可用真机与模拟器")
+    p_devices.add_argument("--all-devices", action="store_true", help="包含未连接的已配对真机")
+    p_devices.set_defaults(func=cmd_devices)
+
+    p_open = sub.add_parser("open", help="在模拟器中打开 DeepLink / URL")
+    p_open.add_argument("url", help="要打开的 URL")
+    p_open.add_argument("-l", "--last", action="store_true", help="直接在上次记住的模拟器打开")
+    p_open.set_defaults(func=cmd_open)
+
+    p_slim = sub.add_parser("slim", help="精简模拟器后台服务并重启（保留 sleepd 防死循环）")
+    p_slim.add_argument("udid", nargs="?", help="目标模拟器 UDID（省略则交互选择）")
+    p_slim.set_defaults(func=cmd_slim)
+
+    p_free = sub.add_parser("free", help="清理 lldb-rpc-server 残留并查看模拟器内存")
+    p_free.set_defaults(func=cmd_free)
+
+    return p
+
+
+def main(argv: list[str]) -> None:
+    # Default to `run` when no subcommand is provided (unless asking for top-level help).
+    if not argv:
+        argv = ["run"]
+    elif argv[0] not in SUBCOMMANDS and argv[0] not in ("-h", "--help"):
+        argv = ["run", *argv]
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not hasattr(args, "func"):
+        parser.print_help()
+        return
+    args.func(args)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except KeyboardInterrupt:
+        sys.exit(130)
