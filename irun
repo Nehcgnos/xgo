@@ -475,11 +475,11 @@ def resolve_target(
     proj_key = str(root)
     remembered = dict(state.get(proj_key, {}))
 
-    # Scheme
+    # Scheme: auto-reuse remembered scheme unless user explicitly passes -s/--scheme.
     last_scheme = remembered.get(scheme_key) or remembered.get("scheme")
     if args.scheme and args.scheme != "__PICK__":
         scheme = args.scheme
-    elif args.last and args.scheme != "__PICK__" and last_scheme:
+    elif args.scheme != "__PICK__" and last_scheme:
         scheme = last_scheme
     else:
         schemes = list_schemes(kind, container, sibling_proj, include_all=args.all_schemes)
@@ -488,9 +488,15 @@ def resolve_target(
         if len(schemes) == 1:
             scheme = schemes[0]
         else:
-            ordered_schemes = sorted(schemes, key=lambda s: (0 if s == last_scheme else 1, s.lower()))
+            def scheme_rank(s: str) -> tuple[int, int, str]:
+                if s == last_scheme:
+                    return (0, 0, s.lower())
+                if s.lower() == container.stem.lower():
+                    return (1, 0, s.lower())
+                return (2, len(s), s.lower())
+            ordered_schemes = sorted(schemes, key=scheme_rank)
             lines = [f"{'★' if s == last_scheme else ' '} {s}" for s in ordered_schemes]
-            idx = pick_with_fzf(lines, "Scheme > ", f"项目: {container.name}（回车选默认）")
+            idx = pick_with_fzf(lines, "Scheme > ", f"项目: {container.name}（选择后会记住，后续可用 -s 切换）")
             scheme = ordered_schemes[idx]
 
     configuration = args.configuration or remembered.get("configuration") or "Debug"
@@ -838,9 +844,9 @@ def cmd_free(_args: argparse.Namespace) -> None:
 # ---------- Argument Parsing ----------
 
 def add_target_flags(p: argparse.ArgumentParser) -> None:
-    p.add_argument("-l", "--last", action="store_true", help="跳过弹窗，直接用上次记录的 scheme 和设备")
+    p.add_argument("-l", "--last", action="store_true", help="跳过设备弹窗，直接用上次记录的设备")
     p.add_argument("-d", "--device", action="store_true", help="强制重新选择设备（可与 -l 组合）")
-    p.add_argument("-s", "--scheme", nargs="?", const="__PICK__", help="指定或重新选择 scheme")
+    p.add_argument("-s", "--scheme", nargs="?", const="__PICK__", help="指定或重新选择 scheme（平时会自动沿用上次）")
     p.add_argument("-c", "--configuration", help="构建配置（默认沿用上次或 Debug）")
     p.add_argument("--all-schemes", action="store_true", help="包含 CocoaPods 等全部 scheme（调用 xcodebuild -list）")
     p.add_argument("--all-devices", action="store_true", help="包含未连接的已配对真机")

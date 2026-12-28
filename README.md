@@ -19,10 +19,10 @@ ln -sf /Users/nehcgnos/Developer/Shopcider/irun/irun ~/.local/bin/irun
 
 ```bash
 # 运行（编译 + 安装 + 启动，无 LLDB）
-irun                      # 弹窗选 scheme/设备，回车即上次默认
-irun run -l               # 跳过弹窗，直接用上次记录秒跑
-irun run -l -d            # 沿用上次 scheme，重新选设备
-irun run -s MyScheme      # 指定 scheme
+irun                      # 自动沿用上次 scheme，只弹窗选设备（回车即上次默认）
+irun -l                   # 连设备弹窗也跳过，直接秒跑
+irun -s                   # 重新选择 scheme（选完会记住）
+irun -s MyScheme          # 直接指定并记住 scheme
 irun run -c Release       # 指定配置（默认沿用上次或 Debug）
 irun run --no-open-sim    # 模拟器启动时不自动置顶 Simulator.app
 
