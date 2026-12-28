@@ -178,11 +178,14 @@ def run_xcodebuild(cmd: list[str], use_pretty: bool, dry_run: bool, label: str) 
     if xcpretty:
         from collections import deque
         tail: deque[str] = deque(maxlen=40)
+        errors: deque[str] = deque(maxlen=40)
         p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         p2 = subprocess.Popen([xcpretty], stdin=subprocess.PIPE)
         assert p1.stdout is not None and p2.stdin is not None
         for line in p1.stdout:
             tail.append(line)
+            if "error:" in line.lower() or "failing tests:" in line.lower() or "terminated" in line.lower():
+                errors.append(line)
             try:
                 p2.stdin.write(line.encode("utf-8", errors="replace"))
                 p2.stdin.flush()
@@ -196,11 +199,15 @@ def run_xcodebuild(cmd: list[str], use_pretty: bool, dry_run: bool, label: str) 
         rc2 = p2.wait()
         rc1 = p1.wait()
         if rc1 != 0:
-            # xcpretty swallows xcodebuild: error: lines (e.g. exit 70 destination errors).
-            raw = "".join(tail).strip()
-            if raw:
-                print("\n--- xcodebuild 输出末尾 ---", file=sys.stderr)
-                print(raw, file=sys.stderr)
+            # xcpretty swallows xcodebuild: error: lines (e.g. exit 70) and can bury errors behind long compile commands.
+            if errors:
+                print("\n--- 关键错误摘要 ---", file=sys.stderr)
+                print("".join(errors).strip(), file=sys.stderr)
+            else:
+                raw = "".join(tail).strip()
+                if raw:
+                    print("\n--- xcodebuild 输出末尾 ---", file=sys.stderr)
+                    print(raw, file=sys.stderr)
             die(f"xcodebuild 失败 (exit {rc1})", rc1)
         if rc2 != 0:
             die(f"xcpretty 退出异常 (exit {rc2})", rc2)
