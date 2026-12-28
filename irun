@@ -644,6 +644,20 @@ def boot_simulator_if_needed(device: dict[str, Any], dry_run: bool) -> bool:
     return True
 
 
+def find_simulator_app() -> tuple[Path, bool] | None:
+    """Return (app_path, supports_udid_arg). Xcode 27+ replaced Simulator.app with DeviceHub.app."""
+    res = run_capture(["xcode-select", "-p"], check=False)
+    if res.returncode == 0:
+        apps_dir = Path(res.stdout.strip()).parent / "Applications"
+        sim_app = apps_dir / "Simulator.app"
+        if sim_app.is_dir():
+            return sim_app, True
+        hub_app = apps_dir / "DeviceHub.app"
+        if hub_app.is_dir():
+            return hub_app, False
+    return None
+
+
 def install_and_launch(
     device: dict[str, Any],
     app_path: Path,
@@ -656,15 +670,20 @@ def install_and_launch(
             ["xcrun", "simctl", "install", device["id"], str(app_path)],
             ["xcrun", "simctl", "launch", device["id"], bundle_id],
         ]
-        if open_sim:
-            cmds.insert(0, ["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", device["id"]])
+        sim_app_info = find_simulator_app() if open_sim else None
+        if sim_app_info:
+            sim_app, supports_udid = sim_app_info
+            open_cmd = ["open", "-a", str(sim_app)]
+            if supports_udid:
+                open_cmd.extend(["--args", "-CurrentDeviceUDID", device["id"]])
+            cmds.insert(0, open_cmd)
         if dry_run:
             for c in cmds:
                 print("[dry-run]", " ".join(shlex.quote(x) for x in c))
             return
         info(f"安装并启动 {bundle_id} → {device['name']}（无 LLDB）")
-        if open_sim:
-            subprocess.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", device["id"]], check=False)
+        if sim_app_info:
+            subprocess.run(cmds[0], check=False)
         subprocess.run(["xcrun", "simctl", "install", device["id"], str(app_path)], check=True)
         subprocess.run(["xcrun", "simctl", "launch", device["id"], bundle_id], check=True)
     else:
@@ -955,7 +974,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="编译、安装并启动 App（无 LLDB）")
     add_target_flags(p_run)
-    p_run.add_argument("--no-open-sim", action="store_true", help="模拟器启动时不自动置顶 Simulator.app")
+    p_run.add_argument("--no-open-sim", action="store_true", help="模拟器启动时不自动置顶 Simulator / DeviceHub")
     p_run.set_defaults(func=lambda a: cmd_run_or_build(a, build_only=False))
 
     p_build = sub.add_parser("build", help="仅编译，不安装启动")
