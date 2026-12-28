@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -134,6 +135,13 @@ SLIM_DISABLE_LABELS = [
 def die(msg: str, code: int = 1) -> None:
     print(f"error: {msg}", file=sys.stderr)
     sys.exit(code)
+
+
+def fmt_elapsed(seconds: float) -> str:
+    if seconds >= 60:
+        mins, secs = divmod(seconds, 60)
+        return f"{int(mins)}m {secs:.1f}s"
+    return f"{seconds:.1f}s"
 
 
 def info(msg: str) -> None:
@@ -606,7 +614,6 @@ def wait_for_simulator_ready(udid: str, bootstatus_timeout: int = 12, fallback_t
     except subprocess.TimeoutExpired:
         pass
 
-    import time
     deadline = time.monotonic() + fallback_timeout
     while time.monotonic() < deadline:
         lc = run_capture(["xcrun", "simctl", "spawn", udid, "launchctl", "list"], check=False)
@@ -623,17 +630,18 @@ def wait_for_simulator_ready(udid: str, bootstatus_timeout: int = 12, fallback_t
     die(f"等待模拟器 {udid} 就绪超时")
 
 
-def boot_simulator_if_needed(device: dict[str, Any], dry_run: bool) -> None:
+def boot_simulator_if_needed(device: dict[str, Any], dry_run: bool) -> bool:
     if device["kind"] != "simulator" or device["state"] == "Booted":
-        return
+        return False
     if dry_run:
         print(f"[dry-run] xcrun simctl boot {device['id']} && xcrun simctl bootstatus {device['id']} -b")
-        return
+        return False
     info(f"启动模拟器 {device['name']} ...")
     res = run_capture(["xcrun", "simctl", "boot", device["id"]], check=False)
     if res.returncode != 0 and "current state: Booted" not in res.stderr:
         die(f"启动模拟器失败: {res.stderr.strip()}")
     wait_for_simulator_ready(device["id"])
+    return True
 
 
 def install_and_launch(
@@ -679,8 +687,13 @@ def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
     _, kind, container, scheme, configuration, device, _, _ = resolve_target(args)
     info(f"目标：{container.name} · {scheme} ({configuration}) → {device['name']} [{device['kind']}]")
 
+    t_total = time.monotonic()
+    parts: list[str] = []
+
     if not build_only:
-        boot_simulator_if_needed(device, dry_run=args.dry_run)
+        t0 = time.monotonic()
+        if boot_simulator_if_needed(device, dry_run=args.dry_run):
+            parts.append(f"启动模拟器 {fmt_elapsed(time.monotonic() - t0)}")
 
     cmd = [
         "xcodebuild",
@@ -693,11 +706,14 @@ def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
     if device["kind"] == "physical":
         cmd.append("-allowProvisioningUpdates")
 
+    t_build = time.monotonic()
     run_xcodebuild(cmd, use_pretty=not args.no_pretty, dry_run=args.dry_run, label=f"编译 {scheme} ({configuration}) → {device['name']} ...")
+    if not args.dry_run:
+        parts.append(f"编译 {fmt_elapsed(time.monotonic() - t_build)}")
 
     if build_only:
         if not args.dry_run:
-            print("编译完成。")
+            print(f"✓ 完成：{' · '.join(parts)}")
         return
 
     if args.dry_run:
@@ -705,10 +721,13 @@ def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
         print(f"[dry-run] install & launch on {device['name']} ({device['id']})")
         return
 
+    t_launch = time.monotonic()
     app_path, bundle_id = resolve_app_info(kind, container, scheme, configuration, device["id"])
     if not app_path.exists():
         die(f"未找到编译产物: {app_path}")
     install_and_launch(device, app_path, bundle_id, open_sim=not args.no_open_sim, dry_run=False)
+    parts.append(f"安装启动 {fmt_elapsed(time.monotonic() - t_launch)}")
+    print(f"✓ 完成：{' · '.join(parts)} · 总耗时 {fmt_elapsed(time.monotonic() - t_total)}")
 
 
 def cmd_test(args: argparse.Namespace) -> None:
@@ -719,7 +738,12 @@ def cmd_test(args: argparse.Namespace) -> None:
     )
     info(f"测试：{container.name} · {scheme} ({configuration}) → {device['name']} [{device['kind']}]")
 
-    boot_simulator_if_needed(device, dry_run=args.dry_run)
+    t_total = time.monotonic()
+    parts: list[str] = []
+
+    t0 = time.monotonic()
+    if boot_simulator_if_needed(device, dry_run=args.dry_run):
+        parts.append(f"启动模拟器 {fmt_elapsed(time.monotonic() - t0)}")
 
     action = "test-without-building" if args.without_building else "test"
     cmd = [
@@ -741,7 +765,14 @@ def cmd_test(args: argparse.Namespace) -> None:
         cmd.extend(["-resultBundlePath", args.result_bundle])
     cmd.append(action)
 
+    t_test = time.monotonic()
     run_xcodebuild(cmd, use_pretty=not args.no_pretty, dry_run=args.dry_run, label=f"执行测试 {scheme} ({configuration}) → {device['name']} ...")
+    if not args.dry_run:
+        parts.append(f"测试 {fmt_elapsed(time.monotonic() - t_test)}")
+        if len(parts) > 1:
+            print(f"✓ 完成：{' · '.join(parts)} · 总耗时 {fmt_elapsed(time.monotonic() - t_total)}")
+        else:
+            print(f"✓ 完成：{parts[0]}")
 
 
 def cmd_devices(args: argparse.Namespace) -> None:
