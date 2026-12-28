@@ -11,7 +11,7 @@ chmod +x /Users/nehcgnos/Developer/Shopcider/irun/irun
 ln -sf /Users/nehcgnos/Developer/Shopcider/irun/irun ~/.local/bin/irun
 ```
 
-依赖：macOS、Xcode CLI (`xcodebuild` / `xcrun`)、Python 3（标准库，无第三方包）；可选 `fzf`（交互弹窗，未装时自动回退数字选择）和 `xcpretty`（精简编译输出）。
+依赖：macOS、Xcode CLI (`xcodebuild` / `xcrun`)、Python 3（纯标准库，零第三方依赖，内置 Mole 风格方向键/数字键交互菜单）；可选 `xcpretty`（精简编译输出）。
 
 ## 二级指令
 

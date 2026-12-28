@@ -138,17 +138,35 @@ def _c(code: str, text: str) -> str:
 
 def bold(text: str) -> str: return _c("1", text)
 def dim(text: str) -> str: return _c("2", text)
-def red(text: str) -> str: return _c("31", text)
-def green(text: str) -> str: return _c("32", text)
-def yellow(text: str) -> str: return _c("33", text)
-def cyan(text: str) -> str: return _c("36", text)
-def magenta(text: str) -> str: return _c("35", text)
+def red(text: str) -> str: return _c("38;5;203", text)
+def green(text: str) -> str: return _c("38;5;79", text)     # Mole mint/teal
+def yellow(text: str) -> str: return _c("38;5;221", text)
+def cyan(text: str) -> str: return _c("38;5;79", text)      # unify accent to Mole teal
+def blue(text: str) -> str: return _c("38;5;111", text)
+def muted(text: str) -> str: return _c("38;5;244", text)
+def soft(text: str) -> str: return _c("38;5;252", text)
 
 
-_FZF_COLORS = (
-    "bg+:-1,fg:#c0caf5,fg+:#ffffff,hl:#7dcfff,hl+:#7dcfff,"
-    "pointer:#7dcfff,marker:#9ece6a,header:#9aa5ce,gutter:-1"
-)
+BANNER_LINES = [
+    r" ___                  ",
+    r"|_ _|_ __ _   _ _ __  ",
+    r" | || '__| | | | '_ \ ",
+    r" | || |  | |_| | | | |",
+    r"|___|_|   \__,_|_| |_|",
+]
+
+
+def print_banner(title: str = "irun · iOS Quick Launcher", subtitle: str = "No Xcode GUI · No LLDB") -> None:
+    print(file=sys.stderr)
+    for i, line in enumerate(BANNER_LINES):
+        art = green(line)
+        if i == 2:
+            print(f"  {art}   {blue(title)}", file=sys.stderr)
+        elif i == 3:
+            print(f"  {art}   {muted(subtitle)}", file=sys.stderr)
+        else:
+            print(f"  {art}", file=sys.stderr)
+    print(file=sys.stderr)
 
 
 def _display_width(text: str) -> int:
@@ -278,7 +296,7 @@ def run_xcodebuild(cmd: list[str], use_pretty: bool, dry_run: bool, label: str) 
             die(f"xcodebuild 失败 (exit {rc})", rc)
 
 
-def find_project_root(start: Path) -> tuple[Path, str, Path, Path | None]:
+def find_project_root(start: Path, required: bool = True) -> tuple[Path, str, Path, Path | None] | None:
     """Return (root_dir, kind['workspace'|'project'], container_path, sibling_xcodeproj)."""
     cur = start.resolve()
     while True:
@@ -309,6 +327,8 @@ def find_project_root(start: Path) -> tuple[Path, str, Path, Path | None]:
         if cur.parent == cur:
             break
         cur = cur.parent
+    if not required:
+        return None
     die(f"未在 {start} 及其上级目录找到 .xcworkspace 或 .xcodeproj")
     raise AssertionError("unreachable")
 
@@ -505,52 +525,144 @@ def format_device_lines(devices: list[dict[str, Any]], last_device_id: str | Non
     return [format_device_line(d, last_device_id, name_width=max_name) for d in devices]
 
 
-def pick_with_fzf(lines: list[str], prompt: str, header: str = "") -> int:
-    if not lines:
-        die("没有可选项")
-    if shutil.which("fzf"):
-        cmd = [
-            "fzf",
-            "--ansi",
-            "--no-input",
-            "--no-separator",
-            "--no-scrollbar",
-            "--no-info",
-            "--border=none",
-            "--gutter= ",
-            "--pointer=❯",
-            "--layout=reverse",
-            "--height=~45%",
-            "--color", _FZF_COLORS,
-            "--no-sort",
-            "--cycle",
-            "--bind", "ctrl-c:abort,q:abort,j:down,k:up",
-            "--with-nth=2..",
-            "--delimiter=\t",
-        ]
-        if header:
-            cmd.extend(["--header", header])
-        numbered = [f"{i}\t{line}" for i, line in enumerate(lines)]
-        proc = subprocess.run(cmd, input="\n".join(numbered), text=True, capture_output=True)
-        if proc.returncode != 0 or not proc.stdout.strip():
-            sys.exit(130)
-        return int(proc.stdout.strip().split("\t", 1)[0])
+def _read_key(fd: int) -> str:
+    """Read one keypress (handles ANSI arrow escape sequences)."""
+    ch = os.read(fd, 1)
+    if not ch:
+        return "EOF"
+    if ch == b"\x03":
+        return "CTRL_C"
+    if ch in (b"\r", b"\n"):
+        return "ENTER"
+    if ch == b"\x1b":
+        import select
+        if select.select([fd], [], [], 0.05)[0]:
+            nxt = os.read(fd, 1)
+            if nxt == b"[" and select.select([fd], [], [], 0.05)[0]:
+                arrow = os.read(fd, 1)
+                if arrow == b"A":
+                    return "UP"
+                if arrow == b"B":
+                    return "DOWN"
+        return "ESC"
+    return ch.decode("utf-8", errors="ignore")
 
+
+def render_menu_frame(
+    items: list[tuple[str, str]],
+    selected: int,
+    header: str = "",
+    numbered: bool = True,
+) -> list[str]:
+    """Build Mole-style menu lines: teal ➤ pointer on active row, no box/input/gutter."""
+    max_label = max((_display_width(label) for label, _ in items), default=0)
+    out: list[str] = []
     if header:
-        print(header, file=sys.stderr)
-    for i, line in enumerate(lines, 1):
-        plain = re.sub(r"\033\[[0-9;]*m", "", line)
-        print(f"  {i}) {plain}", file=sys.stderr)
-    while True:
+        out.append(f"  {muted(header)}")
+        out.append("")
+    for i, (label, desc) in enumerate(items):
+        active = i == selected
+        ptr = green("➤") if active else " "
+        num = f"{i + 1}. " if numbered else ""
+        label_pad = _pad(label, max_label)
+        if active:
+            row = f"  {ptr} {green(num + label_pad)}"
+            if desc:
+                row += f"   {green(desc)}"
+        else:
+            row = f"  {ptr} {soft(num + label_pad)}"
+            if desc:
+                row += f"   {muted(desc)}"
+        out.append(row)
+    out.append("")
+    hints = ["↑↓", "Enter"]
+    if numbered and len(items) <= 9:
+        hints.append(f"1-{len(items)}")
+    hints.append("Q Quit")
+    out.append("  " + muted("  |  ".join(hints)))
+    return out
+
+
+def pick_menu(
+    items: list[tuple[str, str]],
+    header: str = "",
+    numbered: bool = True,
+    initial: int = 0,
+) -> int:
+    """Mole-style inline terminal picker with arrow keys, j/k, 1-9 quick jump, Enter, Q/Esc."""
+    if not items:
+        die("没有可选项")
+    if not sys.stdin.isatty():
+        for i, (label, desc) in enumerate(items, 1):
+            print(f"  {i}. {label}   {desc}".rstrip(), file=sys.stderr)
         try:
-            ans = input(f"{prompt}[默认 1] ").strip()
+            ans = input("选择 [默认 1]: ").strip()
         except (EOFError, KeyboardInterrupt):
             sys.exit(130)
         if ans == "":
-            return 0
-        if ans.isdigit() and 1 <= int(ans) <= len(lines):
+            return initial
+        if ans.isdigit() and 1 <= int(ans) <= len(items):
             return int(ans) - 1
-        print(f"请输入 1~{len(lines)}", file=sys.stderr)
+        die(f"无效选项: {ans}")
+
+    import termios
+    import tty
+
+    selected = max(0, min(initial, len(items) - 1))
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    drawn = 0
+
+    def draw(first: bool = False) -> None:
+        nonlocal drawn
+        frame = render_menu_frame(items, selected, header=header, numbered=numbered)
+        if not first and drawn:
+            sys.stderr.write(f"\033[{drawn}A")
+        for line in frame:
+            sys.stderr.write(f"\r\033[2K{line}\n")
+        sys.stderr.flush()
+        drawn = len(frame)
+
+    try:
+        tty.setraw(fd)
+        sys.stderr.write("\033[?25l")
+        draw(first=True)
+        while True:
+            key = _read_key(fd)
+            if key in ("UP", "k", "K"):
+                selected = (selected - 1) % len(items)
+                draw()
+            elif key in ("DOWN", "j", "J"):
+                selected = (selected + 1) % len(items)
+                draw()
+            elif key == "ENTER":
+                break
+            elif key in ("q", "Q", "ESC", "CTRL_C", "EOF"):
+                sys.stderr.write("\r\n")
+                sys.exit(130)
+            elif numbered and key.isdigit():
+                n = int(key)
+                if 1 <= n <= len(items):
+                    selected = n - 1
+                    draw()
+                    break
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+        sys.stderr.write("\033[?25h")
+        sys.stderr.flush()
+    sys.stderr.write("\n")
+    return selected
+
+
+def device_menu_item(d: dict[str, Any], last_device_id: str | None) -> tuple[str, str]:
+    is_last = bool(last_device_id and d["id"] == last_device_id)
+    prefix = "★ " if is_last else ""
+    if d["kind"] == "physical":
+        badge = "真机·已连接" if d["connected"] else f"真机·{d['state']}"
+    else:
+        badge = "模拟·已启动" if d["state"] == "Booted" else "模拟·关机"
+    short_id = d["id"][:8] + "…" if len(d["id"]) > 12 else d["id"]
+    return f"{prefix}{d['name']}", f"{badge}  ·  {d['os']}  ·  {short_id}"
 
 
 def resolve_target(
@@ -584,11 +696,11 @@ def resolve_target(
                     return (1, 0, s.lower())
                 return (2, len(s), s.lower())
             ordered_schemes = sorted(schemes, key=scheme_rank)
-            lines = [
-                f"{yellow('★') if s == last_scheme else ' '} {bold(s) if s == last_scheme else s}"
+            items = [
+                (f"{'★ ' if s == last_scheme else ''}{s}", "上次使用" if s == last_scheme else "")
                 for s in ordered_schemes
             ]
-            idx = pick_with_fzf(lines, "Scheme ❯ ", f"{container.name} · 选择后会记住，后续可用 -s 切换")
+            idx = pick_menu(items, header=f"{container.name}  ·  选择 Scheme（选完自动记住）")
             scheme = ordered_schemes[idx]
 
     configuration = args.configuration or remembered.get("configuration") or "Debug"
@@ -612,12 +724,12 @@ def resolve_target(
             device = match
         else:
             warn(f"上次使用的设备当前不可用或不兼容{family_hint}，请重新选择。")
-            lines = format_device_lines(ordered_devices, last_device_id)
-            idx = pick_with_fzf(lines, "设备 ❯ ", f"{container.name} · {scheme} ({configuration}){family_hint}")
+            items = [device_menu_item(d, last_device_id) for d in ordered_devices]
+            idx = pick_menu(items, header=f"{container.name}  ·  {scheme} ({configuration}){family_hint}")
             device = ordered_devices[idx]
     else:
-        lines = format_device_lines(ordered_devices, last_device_id)
-        idx = pick_with_fzf(lines, "设备 ❯ ", f"{container.name} · {scheme} ({configuration}){family_hint}  {dim('回车选默认')}")
+        items = [device_menu_item(d, last_device_id) for d in ordered_devices]
+        idx = pick_menu(items, header=f"{container.name}  ·  {scheme} ({configuration}){family_hint}")
         device = ordered_devices[idx]
 
     if not args.dry_run:
@@ -885,17 +997,15 @@ def cmd_open(args: argparse.Namespace) -> None:
     if not sims:
         die("未发现可用模拟器")
     last_id = None
-    try:
-        root, _, _, _ = find_project_root(Path.cwd())
-        last_id = load_state().get(str(root), {}).get("device_id")
-    except SystemExit:
-        pass
+    found = find_project_root(Path.cwd(), required=False)
+    if found:
+        last_id = load_state().get(str(found[0]), {}).get("device_id")
     ordered = sort_devices(sims, last_id)
     if args.last and last_id:
         sim = next((s for s in ordered if s["id"] == last_id), None) or ordered[0]
     else:
-        lines = format_device_lines(ordered, last_id)
-        idx = pick_with_fzf(lines, "模拟器 ❯ ", f"打开链接: {args.url}")
+        items = [device_menu_item(s, last_id) for s in ordered]
+        idx = pick_menu(items, header=f"打开链接  ·  {args.url}")
         sim = ordered[idx]
     boot_simulator_if_needed(sim, dry_run=False)
     subprocess.run(["xcrun", "simctl", "openurl", sim["id"], args.url], check=True)
@@ -912,8 +1022,8 @@ def cmd_slim(args: argparse.Namespace) -> None:
             die(f"未找到模拟器 UDID: {args.udid}")
     else:
         ordered = sort_devices(sims, None)
-        lines = format_device_lines(ordered, None)
-        idx = pick_with_fzf(lines, "模拟器 ❯ ", "禁用壁纸/小组件/Siri/AI 等后台（保留 sleepd 与 installd 依赖）")
+        items = [device_menu_item(s, None) for s in ordered]
+        idx = pick_menu(items, header="选择要精简的模拟器（保留 sleepd 与 installd 依赖）")
         sim = ordered[idx]
 
     boot_simulator_if_needed(sim, dry_run=False)
@@ -1022,26 +1132,27 @@ def add_target_flags(p: argparse.ArgumentParser) -> None:
 
 
 SUBCOMMAND_MENU = [
-    ("run", "编译、安装并启动 App（无 LLDB，自动沿用上次 scheme）"),
-    ("build", "仅编译，不安装启动"),
-    ("test", "在选定的模拟器/真机上运行 xcodebuild test"),
-    ("devices", "列出当前可用真机与模拟器"),
-    ("open", "在模拟器中打开 DeepLink / URL"),
-    ("slim", "精简模拟器后台服务并重启（保留 sleepd）"),
-    ("free", "清理 lldb-rpc-server 残留并查看模拟器内存"),
+    ("Run", "run", "Build, install and launch (no LLDB)"),
+    ("Build", "build", "Compile only without installing"),
+    ("Test", "test", "Run xcodebuild test on device"),
+    ("Devices", "devices", "List physical devices and simulators"),
+    ("Open", "open", "Open a DeepLink URL in simulator"),
+    ("Slim", "slim", "Trim simulator background daemons"),
+    ("Free", "free", "Kill lldb-rpc-server and inspect RAM"),
 ]
 
 
 def pick_subcommand() -> list[str]:
-    lines = [
-        f"  {cyan(bold(f'{name:<8}'))}  {dim(desc)}"
-        for name, desc in SUBCOMMAND_MENU
-    ]
-    idx = pick_with_fzf(lines, "命令 ❯ ", "选择要执行的子命令  " + dim("Esc / Ctrl-C 退出"))
-    chosen = SUBCOMMAND_MENU[idx][0]
+    subtitle = "Fast iOS launcher · No Xcode GUI · No LLDB"
+    found = find_project_root(Path.cwd(), required=False)
+    title = found[2].name if found else "irun · iOS Quick Launcher"
+    print_banner(title=title, subtitle=subtitle)
+    items = [(label, desc) for label, _, desc in SUBCOMMAND_MENU]
+    idx = pick_menu(items)
+    chosen = SUBCOMMAND_MENU[idx][1]
     if chosen == "open":
         try:
-            url = input(f"{cyan('URL ❯')} ").strip()
+            url = input(f"  {green('URL ›')} ").strip()
         except (EOFError, KeyboardInterrupt):
             sys.exit(130)
         if not url:
