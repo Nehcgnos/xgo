@@ -17,8 +17,6 @@ from typing import Any
 
 STATE_PATH = Path.home() / ".config" / "irun" / "state.json"
 
-SUBCOMMANDS = {"run", "build", "test", "devices", "slim", "free", "open"}
-
 # Verified safe iOS Simulator slimming list (iOS 27.0 tested).
 # NOTE: com.apple.sleepd is intentionally EXCLUDED because SpringBoard and
 # mobiletimerd spin in a tight XPC retry loop without it.
@@ -891,14 +889,40 @@ def add_target_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-pretty", action="store_true", help="不经过 xcpretty，直接输出 xcodebuild 日志")
 
 
+SUBCOMMAND_MENU = [
+    ("run", "编译、安装并启动 App（无 LLDB，自动沿用上次 scheme）"),
+    ("build", "仅编译，不安装启动"),
+    ("test", "在选定的模拟器/真机上运行 xcodebuild test"),
+    ("devices", "列出当前可用真机与模拟器"),
+    ("open", "在模拟器中打开 DeepLink / URL"),
+    ("slim", "精简模拟器后台服务并重启（保留 sleepd）"),
+    ("free", "清理 lldb-rpc-server 残留并查看模拟器内存"),
+]
+
+
+def pick_subcommand() -> list[str]:
+    lines = [f"{name:<8}  {desc}" for name, desc in SUBCOMMAND_MENU]
+    idx = pick_with_fzf(lines, "irun > ", "选择子命令（Esc / Ctrl-C 退出）")
+    chosen = SUBCOMMAND_MENU[idx][0]
+    if chosen == "open":
+        try:
+            url = input("URL > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            sys.exit(130)
+        if not url:
+            die("未输入 URL")
+        return ["open", url]
+    return [chosen]
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="irun",
-        description="iOS 快捷启动 CLI：不带子命令默认等于 `irun run`。跳过 Xcode GUI 与 LLDB，自动记住上次选择。",
+        description="iOS 快捷启动 CLI：跳过 Xcode GUI 与 LLDB，自动记住上次选择。无参数运行弹出子命令列表。",
     )
     sub = p.add_subparsers(dest="command")
 
-    p_run = sub.add_parser("run", help="编译、安装并启动 App（默认子命令）")
+    p_run = sub.add_parser("run", help="编译、安装并启动 App（无 LLDB）")
     add_target_flags(p_run)
     p_run.add_argument("--no-open-sim", action="store_true", help="模拟器启动时不自动置顶 Simulator.app")
     p_run.set_defaults(func=lambda a: cmd_run_or_build(a, build_only=False))
@@ -936,13 +960,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str]) -> None:
-    # Default to `run` when no subcommand is provided (unless asking for top-level help).
-    if not argv:
-        argv = ["run"]
-    elif argv[0] not in SUBCOMMANDS and argv[0] not in ("-h", "--help"):
-        argv = ["run", *argv]
-
     parser = build_parser()
+    if not argv:
+        if not sys.stdin.isatty():
+            parser.print_help()
+            return
+        argv = pick_subcommand()
+
     args = parser.parse_args(argv)
     if not hasattr(args, "func"):
         parser.print_help()

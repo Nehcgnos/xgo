@@ -15,16 +15,18 @@ ln -sf /Users/nehcgnos/Developer/Shopcider/irun/irun ~/.local/bin/irun
 
 ## 二级指令
 
-不带子命令时默认等于 `irun run`：
+直接运行 `irun` 会弹出二级命令列表选择（非交互终端则打印帮助）：
 
 ```bash
+irun                          # 弹出二级命令菜单
+
 # 运行（编译 + 安装 + 启动，无 LLDB）
-irun                      # 自动沿用上次 scheme，只弹窗选设备（回车即上次默认）
-irun -l                   # 连设备弹窗也跳过，直接秒跑
-irun -s                   # 重新选择 scheme（选完会记住）
-irun -s MyScheme          # 直接指定并记住 scheme
-irun run -c Release       # 指定配置（默认沿用上次或 Debug）
-irun run --no-open-sim    # 模拟器启动时不自动置顶 Simulator.app
+irun run                      # 自动沿用上次 scheme，只弹窗选设备（回车即上次默认）
+irun run -l                   # 连设备弹窗也跳过，直接秒跑
+irun run -s                   # 重新选择 scheme（选完会记住）
+irun run -s MyScheme          # 直接指定并记住 scheme
+irun run -c Release           # 指定配置（默认沿用上次或 Debug）
+irun run --no-open-sim        # 模拟器启动时不自动置顶 Simulator.app
 
 # 仅编译
 irun build [-l] [-s NAME] [-c CFG]
