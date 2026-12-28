@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""irun - Fast CLI launcher for iOS projects (zero Xcode GUI, zero lldb-rpc-server)."""
+"""xgo - Fast CLI launcher for iOS projects (zero Xcode GUI, zero lldb-rpc-server)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-STATE_PATH = Path.home() / ".config" / "irun" / "state.json"
+STATE_PATH = Path.home() / ".config" / "xgo" / "state.json"
 
 # Verified safe iOS Simulator slimming list (iOS 27.0 tested).
 # NOTE: Excluded to prevent CPU loops or bootstatus/installd hangs on iOS 27.0:
@@ -148,15 +148,15 @@ def soft(text: str) -> str: return _c("38;5;252", text)
 
 
 BANNER_LINES = [
-    r" ___                  ",
-    r"|_ _|_ __ _   _ _ __  ",
-    r" | || '__| | | | '_ \ ",
-    r" | || |  | |_| | | | |",
-    r"|___|_|   \__,_|_| |_|",
+    r"__  __  __ _  ___  ",
+    r"\ \/ / / _` |/ _ \ ",
+    r" >  < | (_| | (_) |",
+    r"/_/\_\ \__, |\___/ ",
+    r"       |___/       ",
 ]
 
 
-def print_banner(title: str = "irun · iOS Quick Launcher", subtitle: str = "No Xcode GUI · No LLDB") -> None:
+def print_banner(title: str = "xgo · iOS Quick Launcher", subtitle: str = "No Xcode GUI · No LLDB") -> None:
     print(file=sys.stderr)
     for i, line in enumerate(BANNER_LINES):
         art = green(line)
@@ -203,7 +203,7 @@ def warn(msg: str) -> None:
 def print_target_card(action: str, container_name: str, scheme: str, configuration: str, device: dict[str, Any]) -> None:
     kind_label = "真机" if device["kind"] == "physical" else "模拟器"
     meta = f"[{kind_label} · {device['os']}]"
-    print(f"{dim('╭─')} {bold(cyan('irun'))} {dim('·')} {bold(action)}", file=sys.stderr)
+    print(f"{dim('╭─')} {bold(cyan('xgo'))} {dim('·')} {bold(action)}", file=sys.stderr)
     print(f"{dim('│')}  {dim('项目')}  {container_name}", file=sys.stderr)
     print(
         f"{dim('│')}  {dim('目标')}  {bold(scheme)} {dim(f'({configuration})')} "
@@ -422,7 +422,7 @@ def discover_devices(include_offline: bool = False) -> list[dict[str, Any]]:
 
     tf_path: str | None = None
     try:
-        fd, tf_path = tempfile.mkstemp(prefix="irun-devicectl-", suffix=".json")
+        fd, tf_path = tempfile.mkstemp(prefix="xgo-devicectl-", suffix=".json")
         os.close(fd)
         res = run_capture(
             ["xcrun", "devicectl", "list", "devices", "--json-output", tf_path],
@@ -1157,7 +1157,7 @@ def build_subcommand_menu(found: tuple[Path, str, Path, Path | None] | None) -> 
 def pick_subcommand() -> list[str]:
     subtitle = "Fast iOS launcher · No Xcode GUI · No LLDB"
     found = find_project_root(Path.cwd(), required=False)
-    title = found[2].name if found else "irun · iOS Quick Launcher"
+    title = found[2].name if found else "xgo · iOS Quick Launcher"
     print_banner(title=title, subtitle=subtitle)
     menu = build_subcommand_menu(found)
     items = [(label, desc) for label, _, desc in menu]
@@ -1176,7 +1176,7 @@ def pick_subcommand() -> list[str]:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="irun",
+        prog="xgo",
         description="iOS 快捷启动 CLI：跳过 Xcode GUI 与 LLDB，自动记住上次选择。无参数运行弹出子命令列表。",
     )
     sub = p.add_subparsers(dest="command")
