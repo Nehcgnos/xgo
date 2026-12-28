@@ -40,6 +40,7 @@ xgo test --test-plan Smoke --without-building
 xgo test --result-bundle ./build/result.xcresult
 
 # 设备与工具
+xgo target                    # 选择并保存默认 scheme 和设备（后续默认沿用）
 xgo devices                   # 列出当前可用真机与模拟器
 xgo devices --all-devices
 xgo open myapp://home         # 在模拟器打开 DeepLink（加 -l 直开上次模拟器）

@@ -982,6 +982,24 @@ def cmd_test(args: argparse.Namespace) -> None:
         print_done(parts, total_seconds=(time.monotonic() - t_total) if len(parts) > 1 else None)
 
 
+def cmd_target(args: argparse.Namespace) -> None:
+    # Force interactive selection of both scheme (if multiple) and device, then save as project default.
+    args.last = False
+    args.device = True
+    if not args.scheme:
+        args.scheme = "__PICK__"
+    args.dry_run = False
+    _, _, container, scheme, configuration, device, _, _ = resolve_target(args)
+    kind_label = "真机" if device["kind"] == "physical" else "模拟器"
+    meta = f"[{kind_label} · {device['os']}]"
+    print(
+        f"{green('✓')} {bold(green('默认目标已保存'))}  "
+        f"{bold(scheme)} {dim(f'({configuration})')} {cyan('→')} {bold(device['name'])} "
+        f"{dim(meta)}"
+    )
+    print(f"  {muted(f'{container.name}  ·  后续直接 xgo run last 即可运行')}")
+
+
 def cmd_devices(args: argparse.Namespace) -> None:
     devs = sort_devices(discover_devices(include_offline=args.all_devices), None)
     if not devs:
@@ -1133,6 +1151,7 @@ def add_target_flags(p: argparse.ArgumentParser) -> None:
 
 SUBCOMMAND_MENU: list[tuple[str, list[str], str]] = [
     ("Run", ["run"], "Build, install and launch (no LLDB)"),
+    ("Target", ["target"], "Pick default scheme and device"),
     ("Build", ["build"], "Compile only without installing"),
     ("Test", ["test"], "Run xcodebuild test on device"),
     ("Devices", ["devices"], "List physical devices and simulators"),
@@ -1150,7 +1169,9 @@ def build_subcommand_menu(found: tuple[Path, str, Path, Path | None] | None) -> 
         last_device_id = remembered.get("device_id")
         if last_scheme and last_device_id:
             last_device_name = remembered.get("device_name") or last_device_id[:8]
-            menu.insert(1, ("Run Last", ["run", "-l"], f"{last_scheme} · {last_device_name}"))
+            current = f"{last_scheme} · {last_device_name}"
+            menu[1] = ("Target", ["target"], f"Change default ({current})")
+            menu.insert(1, ("Run Last", ["run", "-l"], current))
     return menu
 
 
@@ -1198,6 +1219,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_test.add_argument("--without-building", action="store_true", help="使用 test-without-building")
     p_test.add_argument("--result-bundle", metavar="PATH", help="输出 .xcresult 路径")
     p_test.set_defaults(func=cmd_test)
+
+    p_target = sub.add_parser("target", help="选择并保存当前项目的默认 scheme 与设备")
+    add_target_flags(p_target)
+    p_target.set_defaults(func=cmd_target)
 
     p_devices = sub.add_parser("devices", help="列出当前可用真机与模拟器")
     p_devices.add_argument("--all-devices", action="store_true", help="包含未连接的已配对真机")
