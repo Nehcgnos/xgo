@@ -43,7 +43,19 @@
 
 ## 安装
 
-克隆仓库并将可执行文件软链至 `PATH` 目录：
+### Homebrew（推荐）
+
+```bash
+brew install nehcgnos/tap/xgo
+```
+
+后续升级：
+
+```bash
+brew upgrade xgo
+```
+
+### 手动安装
 
 ```bash
 git clone git@github.com:Nehcgnos/xgo.git

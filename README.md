@@ -43,7 +43,19 @@ A minimal, zero-dependency CLI launcher for iOS projects on macOS. Build, instal
 
 ## Installation
 
-Clone the repository and symlink the executable into a directory on your `PATH`:
+### Homebrew (recommended)
+
+```bash
+brew install nehcgnos/tap/xgo
+```
+
+To upgrade later:
+
+```bash
+brew upgrade xgo
+```
+
+### Manual
 
 ```bash
 git clone git@github.com:Nehcgnos/xgo.git
