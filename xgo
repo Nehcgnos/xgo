@@ -20,21 +20,35 @@ STATE_PATH = Path.home() / ".config" / "xgo" / "state.json"
 CAS_PATH = Path.home() / "Library" / "Developer" / "Xcode" / "DerivedData" / "CompilationCache.noindex"
 
 
-def cas_build_settings(project_root: Path) -> list[str]:
-    """Xcode 27 CAS caching + /^wt prefix mapping + disable index store (matches Shopcider scripts)."""
-    wt = str(project_root.resolve())
-    return [
-        "COMPILATION_CACHE_ENABLE_CACHING=YES",
-        f"COMPILATION_CACHE_CAS_PATH={CAS_PATH}",
-        "SWIFT_ENABLE_PREFIX_MAPPING=YES",
-        "SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES",
-        "CLANG_ENABLE_PREFIX_MAPPING=YES",
-        "CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES",
-        f"SWIFT_OTHER_PREFIX_MAPPINGS={wt}=/^wt",
-        f"CLANG_OTHER_PREFIX_MAPPINGS={wt}=/^wt",
+def xcode_major_version() -> int | None:
+    res = run_capture(["xcodebuild", "-version"], check=False)
+    if res.returncode != 0:
+        return None
+    m = re.search(r"Xcode\s+(\d+)\.", res.stdout)
+    return int(m.group(1)) if m else None
+
+
+def cas_build_settings(project_root: Path, major_version: int | None = None) -> list[str]:
+    """Disable index store on all Xcode versions; enable CAS + /^wt prefix mapping on Xcode 27+."""
+    settings = [
         "COMPILER_INDEX_STORE_ENABLE=NO",
         "INDEX_ENABLE_DATA_STORE=NO",
     ]
+    major = xcode_major_version() if major_version is None else major_version
+    if major is not None and major >= 27:
+        wt = str(project_root.resolve())
+        settings = [
+            "COMPILATION_CACHE_ENABLE_CACHING=YES",
+            f"COMPILATION_CACHE_CAS_PATH={CAS_PATH}",
+            "SWIFT_ENABLE_PREFIX_MAPPING=YES",
+            "SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES",
+            "CLANG_ENABLE_PREFIX_MAPPING=YES",
+            "CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES",
+            f"SWIFT_OTHER_PREFIX_MAPPINGS={wt}=/^wt",
+            f"CLANG_OTHER_PREFIX_MAPPINGS={wt}=/^wt",
+            *settings,
+        ]
+    return settings
 
 # Verified safe iOS Simulator slimming list (iOS 27.0 tested).
 # NOTE: Excluded to prevent CPU loops or bootstatus/installd hangs on iOS 27.0:

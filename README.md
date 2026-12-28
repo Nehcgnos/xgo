@@ -56,4 +56,4 @@ xgo free                      # 清理残留 lldb-rpc-server 并查看模拟器�
 - **自动过滤不兼容设备**：按 `TARGETED_DEVICE_FAMILY` 自动筛选 iPhone / iPad。
 - **耗时统计**：`run` / `build` / `test` 完成后打印各阶段与总耗时。
 - **状态记录**：保存在 `~/.config/xgo/state.json`（按项目根目录索引，不污染业务仓库）。
-- **构建缓存**：默认启用 Xcode 27 CAS 编译缓存（`~/Library/Developer/Xcode/DerivedData/CompilationCache.noindex`）+ `/^wt` 前缀映射，并关闭索引（`COMPILER_INDEX_STORE_ENABLE=NO`、`INDEX_ENABLE_DATA_STORE=NO`）；复用 Xcode 默认 `DerivedData`，暂不集成 `xcslot`。
+- **构建缓存**：检测到 Xcode ≥ 27 时自动启用 CAS 编译缓存（`~/Library/Developer/Xcode/DerivedData/CompilationCache.noindex`）+ `/^wt` 前缀映射；所有 Xcode 版本都会关闭索引（`COMPILER_INDEX_STORE_ENABLE=NO`、`INDEX_ENABLE_DATA_STORE=NO`）。复用 Xcode 默认 `DerivedData`，暂不集成 `xcslot`。
