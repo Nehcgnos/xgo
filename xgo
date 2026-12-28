@@ -1225,6 +1225,10 @@ def main(argv: list[str]) -> None:
             parser.print_help()
             return
         argv = pick_subcommand()
+    elif len(argv) >= 2 and argv[0] == "run" and argv[1] == "last":
+        argv = ["run", "-l", *argv[2:]]
+    elif argv[0] == "runlast":
+        argv = ["run", "-l", *argv[1:]]
 
     args = parser.parse_args(argv)
     if not hasattr(args, "func"):

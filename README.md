@@ -22,7 +22,7 @@ xgo                           # 弹出二级命令菜单
 
 # 运行（编译 + 安装 + 启动，无 LLDB）
 xgo run                       # 自动沿用上次 scheme，只弹窗选设备（回车即上次默认）
-xgo run -l                    # 连设备弹窗也跳过，直接秒跑
+xgo run -l                    # 连设备弹窗也跳过，直接秒跑（也支持 xgo run last / xgo runlast）
 xgo run -s                    # 重新选择 scheme（选完会记住）
 xgo run -s MyScheme           # 直接指定并记住 scheme
 xgo run -c Release            # 指定配置（默认沿用上次或 Debug）
