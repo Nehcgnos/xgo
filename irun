@@ -146,9 +146,8 @@ def magenta(text: str) -> str: return _c("35", text)
 
 
 _FZF_COLORS = (
-    "bg+:#24283b,fg:#c0caf5,fg+:#ffffff,hl:#7dcfff,hl+:#7dcfff,"
-    "info:#565f89,border:#3b4261,prompt:#7aa2f7,pointer:#7dcfff,"
-    "marker:#9ece6a,header:#9aa5ce,spinner:#bb9af7,gutter:-1"
+    "bg+:-1,fg:#c0caf5,fg+:#ffffff,hl:#7dcfff,hl+:#7dcfff,"
+    "pointer:#7dcfff,marker:#9ece6a,header:#9aa5ce,gutter:-1"
 )
 
 
@@ -513,25 +512,24 @@ def pick_with_fzf(lines: list[str], prompt: str, header: str = "") -> int:
         cmd = [
             "fzf",
             "--ansi",
-            "--prompt", f"  {prompt}",
-            "--pointer", "❯",
+            "--no-input",
+            "--no-separator",
+            "--no-scrollbar",
+            "--no-info",
+            "--border=none",
+            "--gutter= ",
+            "--pointer=❯",
             "--layout=reverse",
-            "--height=45%",
-            "--min-height=10",
-            "--border=rounded",
-            "--border-label", " irun ",
-            "--border-label-pos=3",
-            "--padding=0,1",
-            "--info=inline-right",
+            "--height=~45%",
             "--color", _FZF_COLORS,
             "--no-sort",
             "--cycle",
-            "--bind", "ctrl-c:abort",
+            "--bind", "ctrl-c:abort,q:abort,j:down,k:up",
             "--with-nth=2..",
             "--delimiter=\t",
         ]
         if header:
-            cmd.extend(["--header", f"  {header}"])
+            cmd.extend(["--header", header])
         numbered = [f"{i}\t{line}" for i, line in enumerate(lines)]
         proc = subprocess.run(cmd, input="\n".join(numbered), text=True, capture_output=True)
         if proc.returncode != 0 or not proc.stdout.strip():
