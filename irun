@@ -124,8 +124,47 @@ SLIM_DISABLE_LABELS = [
 ]
 
 
+# ---------- Styling ----------
+
+_USE_COLOR = (
+    os.environ.get("NO_COLOR") is None
+    and (os.environ.get("FORCE_COLOR") == "1" or sys.stderr.isatty() or sys.stdout.isatty())
+)
+
+
+def _c(code: str, text: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if _USE_COLOR else text
+
+
+def bold(text: str) -> str: return _c("1", text)
+def dim(text: str) -> str: return _c("2", text)
+def red(text: str) -> str: return _c("31", text)
+def green(text: str) -> str: return _c("32", text)
+def yellow(text: str) -> str: return _c("33", text)
+def cyan(text: str) -> str: return _c("36", text)
+def magenta(text: str) -> str: return _c("35", text)
+
+
+_FZF_COLORS = (
+    "bg+:#24283b,fg:#c0caf5,fg+:#ffffff,hl:#7dcfff,hl+:#7dcfff,"
+    "info:#565f89,border:#3b4261,prompt:#7aa2f7,pointer:#7dcfff,"
+    "marker:#9ece6a,header:#9aa5ce,spinner:#bb9af7,gutter:-1"
+)
+
+
+def _display_width(text: str) -> int:
+    """Compute terminal column width ignoring ANSI codes (handles CJK wide chars)."""
+    import unicodedata
+    plain = re.sub(r"\033\[[0-9;]*m", "", text)
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in plain)
+
+
+def _pad(text: str, width: int) -> str:
+    return text + " " * max(0, width - _display_width(text))
+
+
 def die(msg: str, code: int = 1) -> None:
-    print(f"error: {msg}", file=sys.stderr)
+    print(f"{red('✖')} {bold(msg)}", file=sys.stderr)
     sys.exit(code)
 
 
@@ -137,7 +176,32 @@ def fmt_elapsed(seconds: float) -> str:
 
 
 def info(msg: str) -> None:
-    print(f"→ {msg}", file=sys.stderr)
+    print(f"{cyan('›')} {msg}", file=sys.stderr)
+
+
+def warn(msg: str) -> None:
+    print(f"{yellow('⚠')} {msg}", file=sys.stderr)
+
+
+def print_target_card(action: str, container_name: str, scheme: str, configuration: str, device: dict[str, Any]) -> None:
+    kind_label = "真机" if device["kind"] == "physical" else "模拟器"
+    meta = f"[{kind_label} · {device['os']}]"
+    print(f"{dim('╭─')} {bold(cyan('irun'))} {dim('·')} {bold(action)}", file=sys.stderr)
+    print(f"{dim('│')}  {dim('项目')}  {container_name}", file=sys.stderr)
+    print(
+        f"{dim('│')}  {dim('目标')}  {bold(scheme)} {dim(f'({configuration})')} "
+        f"{cyan('→')} {bold(device['name'])} {dim(meta)}",
+        file=sys.stderr,
+    )
+    print(f"{dim('╰─')}", file=sys.stderr)
+
+
+def print_done(parts: list[str], total_seconds: float | None = None) -> None:
+    sep = f" {dim('·')} "
+    body = sep.join(parts)
+    if total_seconds is not None:
+        body += f"{sep}{dim('总耗时')} {bold(fmt_elapsed(total_seconds))}"
+    print(f"\n{green('✓')} {bold(green('完成'))}  {body}")
 
 
 def load_state() -> dict[str, Any]:
@@ -420,13 +484,26 @@ def sort_devices(devices: list[dict[str, Any]], last_device_id: str | None) -> l
     return sorted(devices, key=key)
 
 
-def format_device_line(d: dict[str, Any], last_device_id: str | None) -> str:
-    mark = "★" if (last_device_id and d["id"] == last_device_id) else " "
+def format_device_line(d: dict[str, Any], last_device_id: str | None, name_width: int = 0) -> str:
+    is_last = bool(last_device_id and d["id"] == last_device_id)
+    mark = yellow("★") if is_last else " "
     if d["kind"] == "physical":
-        badge = "真机·已连接" if d["connected"] else f"真机·{d['state']}"
+        dot = green("●") if d["connected"] else dim("○")
+        badge = green("真机·已连接") if d["connected"] else dim(f"真机·{d['state']}")
     else:
-        badge = "模拟·已启动" if d["state"] == "Booted" else "模拟·关机"
-    return f"{mark} {d['name']}  [{badge} · {d['os']}]  {d['id']}"
+        dot = cyan("●") if d["state"] == "Booted" else dim("○")
+        badge = cyan("模拟·已启动") if d["state"] == "Booted" else dim("模拟·关机")
+    raw_name = bold(d["name"]) if (is_last or d["connected"]) else d["name"]
+    name_col = _pad(raw_name, name_width) if name_width else raw_name
+    badge_col = _pad(badge, 12)
+    os_col = _pad(dim(d["os"]), 9)
+    short_id = dim(d["id"][:8] + "…") if len(d["id"]) > 12 else dim(d["id"])
+    return f"{mark} {dot} {name_col}  {badge_col}  {os_col}  {short_id}"
+
+
+def format_device_lines(devices: list[dict[str, Any]], last_device_id: str | None) -> list[str]:
+    max_name = max((_display_width(d["name"]) for d in devices), default=0)
+    return [format_device_line(d, last_device_id, name_width=max_name) for d in devices]
 
 
 def pick_with_fzf(lines: list[str], prompt: str, header: str = "") -> int:
@@ -435,10 +512,18 @@ def pick_with_fzf(lines: list[str], prompt: str, header: str = "") -> int:
     if shutil.which("fzf"):
         cmd = [
             "fzf",
-            "--prompt", prompt,
+            "--ansi",
+            "--prompt", f"  {prompt}",
+            "--pointer", "❯",
             "--layout=reverse",
             "--height=45%",
-            "--border",
+            "--min-height=10",
+            "--border=rounded",
+            "--border-label", " irun ",
+            "--border-label-pos=3",
+            "--padding=0,1",
+            "--info=inline-right",
+            "--color", _FZF_COLORS,
             "--no-sort",
             "--cycle",
             "--bind", "ctrl-c:abort",
@@ -446,7 +531,7 @@ def pick_with_fzf(lines: list[str], prompt: str, header: str = "") -> int:
             "--delimiter=\t",
         ]
         if header:
-            cmd.extend(["--header", header])
+            cmd.extend(["--header", f"  {header}"])
         numbered = [f"{i}\t{line}" for i, line in enumerate(lines)]
         proc = subprocess.run(cmd, input="\n".join(numbered), text=True, capture_output=True)
         if proc.returncode != 0 or not proc.stdout.strip():
@@ -456,7 +541,8 @@ def pick_with_fzf(lines: list[str], prompt: str, header: str = "") -> int:
     if header:
         print(header, file=sys.stderr)
     for i, line in enumerate(lines, 1):
-        print(f"  {i}) {line}", file=sys.stderr)
+        plain = re.sub(r"\033\[[0-9;]*m", "", line)
+        print(f"  {i}) {plain}", file=sys.stderr)
     while True:
         try:
             ans = input(f"{prompt}[默认 1] ").strip()
@@ -500,8 +586,11 @@ def resolve_target(
                     return (1, 0, s.lower())
                 return (2, len(s), s.lower())
             ordered_schemes = sorted(schemes, key=scheme_rank)
-            lines = [f"{'★' if s == last_scheme else ' '} {s}" for s in ordered_schemes]
-            idx = pick_with_fzf(lines, "Scheme > ", f"项目: {container.name}（选择后会记住，后续可用 -s 切换）")
+            lines = [
+                f"{yellow('★') if s == last_scheme else ' '} {bold(s) if s == last_scheme else s}"
+                for s in ordered_schemes
+            ]
+            idx = pick_with_fzf(lines, "Scheme ❯ ", f"{container.name} · 选择后会记住，后续可用 -s 切换")
             scheme = ordered_schemes[idx]
 
     configuration = args.configuration or remembered.get("configuration") or "Debug"
@@ -524,13 +613,13 @@ def resolve_target(
         if match:
             device = match
         else:
-            info(f"上次使用的设备当前不可用或不兼容{family_hint}，请重新选择。")
-            lines = [format_device_line(d, last_device_id) for d in ordered_devices]
-            idx = pick_with_fzf(lines, "设备 > ", f"{container.name} · {scheme} ({configuration}){family_hint}")
+            warn(f"上次使用的设备当前不可用或不兼容{family_hint}，请重新选择。")
+            lines = format_device_lines(ordered_devices, last_device_id)
+            idx = pick_with_fzf(lines, "设备 ❯ ", f"{container.name} · {scheme} ({configuration}){family_hint}")
             device = ordered_devices[idx]
     else:
-        lines = [format_device_line(d, last_device_id) for d in ordered_devices]
-        idx = pick_with_fzf(lines, "设备 > ", f"{container.name} · {scheme} ({configuration}){family_hint} — 回车选默认")
+        lines = format_device_lines(ordered_devices, last_device_id)
+        idx = pick_with_fzf(lines, "设备 ❯ ", f"{container.name} · {scheme} ({configuration}){family_hint}  {dim('回车选默认')}")
         device = ordered_devices[idx]
 
     if not args.dry_run:
@@ -616,7 +705,7 @@ def wait_for_simulator_ready(udid: str, bootstatus_timeout: int = 12, fallback_t
                 if len(parts) == 3 and parts[0].isdigit():
                     running.add(parts[2])
             if "com.apple.SpringBoard" in running and "com.apple.CoreSimulator.bridge" in running:
-                info("bootstatus 未及时返回 Finished，但 SpringBoard 与 CoreSimulator.bridge 已就绪，继续执行。")
+                warn("bootstatus 未及时返回 Finished，但 SpringBoard 与 CoreSimulator.bridge 已就绪，继续执行。")
                 return
         time.sleep(1)
     die(f"等待模拟器 {udid} 就绪超时")
@@ -696,7 +785,7 @@ def install_and_launch(
 
 def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
     _, kind, container, scheme, configuration, device, _, _ = resolve_target(args)
-    info(f"目标：{container.name} · {scheme} ({configuration}) → {device['name']} [{device['kind']}]")
+    print_target_card("build" if build_only else "run", container.name, scheme, configuration, device)
 
     t_total = time.monotonic()
     parts: list[str] = []
@@ -704,7 +793,7 @@ def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
     if not build_only:
         t0 = time.monotonic()
         if boot_simulator_if_needed(device, dry_run=args.dry_run):
-            parts.append(f"启动模拟器 {fmt_elapsed(time.monotonic() - t0)}")
+            parts.append(f"{dim('启动模拟器')} {fmt_elapsed(time.monotonic() - t0)}")
 
     cmd = [
         "xcodebuild",
@@ -720,11 +809,11 @@ def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
     t_build = time.monotonic()
     run_xcodebuild(cmd, use_pretty=not args.no_pretty, dry_run=args.dry_run, label=f"编译 {scheme} ({configuration}) → {device['name']} ...")
     if not args.dry_run:
-        parts.append(f"编译 {fmt_elapsed(time.monotonic() - t_build)}")
+        parts.append(f"{dim('编译')} {fmt_elapsed(time.monotonic() - t_build)}")
 
     if build_only:
         if not args.dry_run:
-            print(f"✓ 完成：{' · '.join(parts)}")
+            print_done(parts)
         return
 
     if args.dry_run:
@@ -737,8 +826,8 @@ def cmd_run_or_build(args: argparse.Namespace, build_only: bool) -> None:
     if not app_path.exists():
         die(f"未找到编译产物: {app_path}")
     install_and_launch(device, app_path, bundle_id, open_sim=not args.no_open_sim, dry_run=False)
-    parts.append(f"安装启动 {fmt_elapsed(time.monotonic() - t_launch)}")
-    print(f"✓ 完成：{' · '.join(parts)} · 总耗时 {fmt_elapsed(time.monotonic() - t_total)}")
+    parts.append(f"{dim('安装启动')} {fmt_elapsed(time.monotonic() - t_launch)}")
+    print_done(parts, total_seconds=time.monotonic() - t_total)
 
 
 def cmd_test(args: argparse.Namespace) -> None:
@@ -747,14 +836,14 @@ def cmd_test(args: argparse.Namespace) -> None:
         scheme_key="test_scheme",
         device_key="test_device_id",
     )
-    info(f"测试：{container.name} · {scheme} ({configuration}) → {device['name']} [{device['kind']}]")
+    print_target_card("test", container.name, scheme, configuration, device)
 
     t_total = time.monotonic()
     parts: list[str] = []
 
     t0 = time.monotonic()
     if boot_simulator_if_needed(device, dry_run=args.dry_run):
-        parts.append(f"启动模拟器 {fmt_elapsed(time.monotonic() - t0)}")
+        parts.append(f"{dim('启动模拟器')} {fmt_elapsed(time.monotonic() - t0)}")
 
     action = "test-without-building" if args.without_building else "test"
     cmd = [
@@ -779,20 +868,18 @@ def cmd_test(args: argparse.Namespace) -> None:
     t_test = time.monotonic()
     run_xcodebuild(cmd, use_pretty=not args.no_pretty, dry_run=args.dry_run, label=f"执行测试 {scheme} ({configuration}) → {device['name']} ...")
     if not args.dry_run:
-        parts.append(f"测试 {fmt_elapsed(time.monotonic() - t_test)}")
-        if len(parts) > 1:
-            print(f"✓ 完成：{' · '.join(parts)} · 总耗时 {fmt_elapsed(time.monotonic() - t_total)}")
-        else:
-            print(f"✓ 完成：{parts[0]}")
+        parts.append(f"{dim('测试')} {fmt_elapsed(time.monotonic() - t_test)}")
+        print_done(parts, total_seconds=(time.monotonic() - t_total) if len(parts) > 1 else None)
 
 
 def cmd_devices(args: argparse.Namespace) -> None:
     devs = sort_devices(discover_devices(include_offline=args.all_devices), None)
     if not devs:
-        print("未发现可用设备。")
+        print(dim("未发现可用设备。"))
         return
-    for d in devs:
-        print(format_device_line(d, None))
+    print(f"{bold(cyan('可用设备'))} {dim(f'({len(devs)})')}")
+    for line in format_device_lines(devs, None):
+        print(line)
 
 
 def cmd_open(args: argparse.Namespace) -> None:
@@ -809,12 +896,12 @@ def cmd_open(args: argparse.Namespace) -> None:
     if args.last and last_id:
         sim = next((s for s in ordered if s["id"] == last_id), None) or ordered[0]
     else:
-        lines = [format_device_line(s, last_id) for s in ordered]
-        idx = pick_with_fzf(lines, "模拟器 > ", f"打开链接: {args.url}")
+        lines = format_device_lines(ordered, last_id)
+        idx = pick_with_fzf(lines, "模拟器 ❯ ", f"打开链接: {args.url}")
         sim = ordered[idx]
     boot_simulator_if_needed(sim, dry_run=False)
     subprocess.run(["xcrun", "simctl", "openurl", sim["id"], args.url], check=True)
-    print(f"已在 {sim['name']} 打开 {args.url}")
+    print(f"{green('✓')} 已在 {bold(sim['name'])} 打开 {cyan(args.url)}")
 
 
 def cmd_slim(args: argparse.Namespace) -> None:
@@ -827,8 +914,8 @@ def cmd_slim(args: argparse.Namespace) -> None:
             die(f"未找到模拟器 UDID: {args.udid}")
     else:
         ordered = sort_devices(sims, None)
-        lines = [format_device_line(s, None) for s in ordered]
-        idx = pick_with_fzf(lines, "选择要精简的模拟器 > ", "禁用壁纸/小组件/Siri/AI/Watch 等后台（保留 sleepd 防死循环）")
+        lines = format_device_lines(ordered, None)
+        idx = pick_with_fzf(lines, "模拟器 ❯ ", "禁用壁纸/小组件/Siri/AI 等后台（保留 sleepd 与 installd 依赖）")
         sim = ordered[idx]
 
     boot_simulator_if_needed(sim, dry_run=False)
@@ -905,7 +992,8 @@ def cmd_free(_args: argparse.Namespace) -> None:
         if len(p) >= 2 and p[0].isdigit():
             mem_map[int(p[0])] = parse_mb(p[1])
 
-    print("运行中的模拟器内存：")
+    print(f"{bold(cyan('运行中的模拟器内存'))}")
+    rows_out = []
     for udid, root in roots:
         stack, seen = [root], set()
         while stack:
@@ -915,7 +1003,11 @@ def cmd_free(_args: argparse.Namespace) -> None:
             seen.add(cur)
             stack.extend(children.get(cur, []))
         total_mb = sum(mem_map.get(p, 0.0) for p in seen)
-        print(f"  - {sim_names.get(udid, udid)}: {len(seen)} 进程, {total_mb:.1f} MB")
+        rows_out.append((sim_names.get(udid, udid), len(seen), total_mb))
+    max_n = max((_display_width(r[0]) for r in rows_out), default=0)
+    for name, cnt, mb in rows_out:
+        color_mb = red if mb >= 1600 else (yellow if mb >= 1100 else green)
+        print(f"  {cyan('●')} {_pad(bold(name), max_n)}  {dim(f'{cnt:>3} 进程')}  {bold(color_mb(f'{mb:>6.1f} MB'))}")
 
 
 # ---------- Argument Parsing ----------
@@ -943,12 +1035,15 @@ SUBCOMMAND_MENU = [
 
 
 def pick_subcommand() -> list[str]:
-    lines = [f"{name:<8}  {desc}" for name, desc in SUBCOMMAND_MENU]
-    idx = pick_with_fzf(lines, "irun > ", "选择子命令（Esc / Ctrl-C 退出）")
+    lines = [
+        f"  {cyan(bold(f'{name:<8}'))}  {dim(desc)}"
+        for name, desc in SUBCOMMAND_MENU
+    ]
+    idx = pick_with_fzf(lines, "命令 ❯ ", "选择要执行的子命令  " + dim("Esc / Ctrl-C 退出"))
     chosen = SUBCOMMAND_MENU[idx][0]
     if chosen == "open":
         try:
-            url = input("URL > ").strip()
+            url = input(f"{cyan('URL ❯')} ").strip()
         except (EOFError, KeyboardInterrupt):
             sys.exit(130)
         if not url:
