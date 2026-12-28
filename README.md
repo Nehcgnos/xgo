@@ -4,11 +4,9 @@
 
 ## 安装
 
-已软链到 `~/.local/bin/xgo`：
-
 ```bash
-chmod +x /Users/nehcgnos/Developer/Shopcider/xgo/xgo
-ln -sf /Users/nehcgnos/Developer/Shopcider/xgo/xgo ~/.local/bin/xgo
+chmod +x ./xgo
+ln -sf "$PWD/xgo" ~/.local/bin/xgo
 ```
 
 依赖：macOS、Xcode CLI (`xcodebuild` / `xcrun`)、Python 3（纯标准库，零第三方依赖，内置方向键/数字键交互菜单）；可选 `xcpretty`（精简编译输出）。

@@ -1,3 +1,28 @@
+# Python
 __pycache__/
 *.py[cod]
+*$py.class
+.venv/
+venv/
+
+# macOS
 .DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Xcode / test artifacts
+*.xcresult
+DerivedData/
+build/
+
+# Local env / logs
+.env
+*.log
