@@ -473,19 +473,25 @@ def discover_devices(include_offline: bool = False) -> list[dict[str, Any]]:
                 dp = d.get("deviceProperties", {}) or {}
                 tunnel = (cp.get("tunnelState") or "").lower()
                 pairing = (cp.get("pairingState") or "").lower()
+                transport = (cp.get("transportType") or "").lower()
                 connected = tunnel in ("connected", "available")
-                if not connected and not include_offline:
+                # CoreDevice marks idle wired/Wi-Fi paired devices as tunnelState="disconnected"
+                # (shown as "available (paired)" in devicectl); they auto-connect on use.
+                available = connected or (pairing == "paired" and tunnel == "disconnected" and bool(transport))
+                if not available and not include_offline:
                     continue
                 udid = hw.get("udid") or d.get("identifier")
                 core_id = d.get("identifier") or udid
+                state = "connected" if connected else ("paired" if available else (tunnel or pairing or "offline"))
                 devices.append({
                     "id": udid,
                     "devicectl_id": core_id,
                     "name": dp.get("name") or hw.get("marketingName") or udid,
                     "kind": "physical",
                     "os": f"iOS {dp.get('osVersionNumber')}" if dp.get("osVersionNumber") else "iOS",
-                    "state": "connected" if connected else (tunnel or pairing or "offline"),
+                    "state": state,
                     "connected": connected,
+                    "available": available,
                     "model": hw.get("productType") or "",
                 })
     except (OSError, json.JSONDecodeError):
@@ -522,7 +528,7 @@ def discover_devices(include_offline: bool = False) -> list[dict[str, Any]]:
 def sort_devices(devices: list[dict[str, Any]], last_device_id: str | None) -> list[dict[str, Any]]:
     def key(d: dict[str, Any]) -> tuple[int, int, str, str]:
         is_last = 0 if (last_device_id and d["id"] == last_device_id) else 1
-        if d["kind"] == "physical" and d["connected"]:
+        if d["kind"] == "physical" and (d["connected"] or d.get("available")):
             rank = 0
         elif d["kind"] == "simulator" and d["state"] == "Booted":
             rank = 1
@@ -539,12 +545,16 @@ def format_device_line(d: dict[str, Any], last_device_id: str | None, name_width
     is_last = bool(last_device_id and d["id"] == last_device_id)
     mark = yellow("★") if is_last else " "
     if d["kind"] == "physical":
-        dot = green("●") if d["connected"] else dim("○")
-        badge = green("真机·已连接") if d["connected"] else dim(f"真机·{d['state']}")
+        if d["connected"]:
+            dot, badge = green("●"), green("真机·已连接")
+        elif d.get("available"):
+            dot, badge = green("◐"), green("真机·已配对")
+        else:
+            dot, badge = dim("○"), dim(f"真机·{d['state']}")
     else:
         dot = cyan("●") if d["state"] == "Booted" else dim("○")
         badge = cyan("模拟·已启动") if d["state"] == "Booted" else dim("模拟·关机")
-    raw_name = bold(d["name"]) if (is_last or d["connected"]) else d["name"]
+    raw_name = bold(d["name"]) if (is_last or d["connected"] or d.get("available")) else d["name"]
     name_col = _pad(raw_name, name_width) if name_width else raw_name
     badge_col = _pad(badge, 12)
     os_col = _pad(dim(d["os"]), 9)
@@ -690,7 +700,12 @@ def device_menu_item(d: dict[str, Any], last_device_id: str | None) -> tuple[str
     is_last = bool(last_device_id and d["id"] == last_device_id)
     prefix = "★ " if is_last else ""
     if d["kind"] == "physical":
-        badge = "真机·已连接" if d["connected"] else f"真机·{d['state']}"
+        if d["connected"]:
+            badge = "真机·已连接"
+        elif d.get("available"):
+            badge = "真机·已配对"
+        else:
+            badge = f"真机·{d['state']}"
     else:
         badge = "模拟·已启动" if d["state"] == "Booted" else "模拟·关机"
     short_id = d["id"][:8] + "…" if len(d["id"]) > 12 else d["id"]
